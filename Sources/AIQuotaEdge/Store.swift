@@ -228,15 +228,18 @@ final class UsageStore: ObservableObject {
         guard !costRunning else { return }
         costRunning = true
         let claudeSince = weekStart(.claude), codexSince = weekStart(.codex), cursorSince = weekStart(.cursor)
-        let wantCursor = prefs.enabled[.cursor] ?? true
+        let wantCursor = prefs.enabled[.cursor] ?? true, wantAgy = prefs.enabled[.antigravity] ?? true
+        let agySince = weekStart(.antigravity)
         Task.detached(priority: .utility) {
             let claude = ClaudeCostScanner.shared.estimate(since: claudeSince)
             let codex = CodexCostScanner.shared.estimate(since: codexSince)
             let cursor = wantCursor ? CursorCostScanner.shared.estimate(since: cursorSince) : nil
+            let agy = wantAgy ? AntigravityCostScanner.shared.estimate(since: agySince) : nil
             await MainActor.run {
                 UsageStore.shared.costs[.claude] = claude
                 UsageStore.shared.costs[.codex] = codex
                 UsageStore.shared.costs[.cursor] = cursor
+                UsageStore.shared.costs[.antigravity] = agy
                 UsageStore.shared.costRunning = false
             }
         }

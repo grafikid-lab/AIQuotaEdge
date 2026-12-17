@@ -59,14 +59,14 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .codex: return "Limites demandées à codex app-server ; coût lu dans ~/.codex/sessions"
         case .claude: return "Limites demandées à Claude Code (/usage) ; coût lu dans ~/.claude/projects"
-        case .antigravity: return "agy usage --json (CLI Antigravity)"
+        case .antigravity: return "agy usage --json (CLI Antigravity) ; coût lu dans ~/.gemini/antigravity*/conversations"
         case .copilot: return "gh api /copilot_internal/user (compte GitHub connecté à gh)"
         case .cursor: return "Forfait lu dans Cursor (state.vscdb) ; coût lu dans ~/.cursor/projects (réponses qui notent leurs tokens)"
         }
     }
 
     /// Services dont AIQuotaEdge estime le coût en équivalent API.
-    var hasCostEstimate: Bool { self == .codex || self == .claude || self == .cursor }
+    var hasCostEstimate: Bool { self != .copilot }
 }
 
 /// Une fenêtre de quota : 5 h, 7 jours, ou le quota d'un modèle.

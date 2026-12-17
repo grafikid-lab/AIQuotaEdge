@@ -9,7 +9,7 @@ enum Snapshot {
         let store = UsageStore.shared
         let prefs = Prefs.shared
         store.refresh(force: true)
-        for _ in 0..<480 where store.state(.antigravity) == .loading || store.state(.codex) == .loading || store.state(.copilot) == .loading || store.state(.cursor) == .loading || store.costs[.claude] == nil || store.costs[.codex] == nil {
+        for _ in 0..<480 where store.state(.antigravity) == .loading || store.state(.codex) == .loading || store.state(.copilot) == .loading || store.state(.cursor) == .loading || store.costs[.claude] == nil || store.costs[.codex] == nil || store.costs[.antigravity] == nil {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)

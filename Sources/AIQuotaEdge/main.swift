@@ -33,7 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let week = Date().addingTimeInterval(-7 * 86400)
                 for (name, c) in [("Claude Code", ClaudeCostScanner.shared.estimate(since: week)),
                                   ("Codex", CodexCostScanner.shared.estimate(since: week)),
-                                  ("Cursor", CursorCostScanner.shared.estimate(since: week))] {
+                                  ("Cursor", CursorCostScanner.shared.estimate(since: week)),
+                                  ("Antigravity", AntigravityCostScanner.shared.estimate(since: week))] {
                     let missing = c.unpriced.isEmpty ? "" : " (sans tarif : \(c.unpriced.sorted().joined(separator: ", ")))"
                     print("Coût \(name) sur 7 jours : \(Fmt.dollars(c.dollars))\(missing)")
                 }
