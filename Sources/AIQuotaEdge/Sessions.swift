@@ -87,8 +87,13 @@ enum SessionScanner {
         var x = x
         let sid = String(x.id.split(separator: ":", maxSplits: 1).last ?? "")
         let toolName = x.tool == .antigravity ? "agy" : (x.tool == .claude ? "claude" : "codex")
-        if let h = ctx.herdr.first(where: { $0.session == sid })
-            ?? (x.host.id == "herdr" ? ctx.herdr.first(where: { $0.agent == toolName && $0.session == nil && $0.cwd == x.folder }) : nil),
+        // Codex partage un service de fond entre ses fenêtres : herdr peut s'attribuer le fil d'un
+        // Codex lancé ailleurs. Pour Codex, l'identifiant ne suffit pas, le dossier doit concorder.
+        let byID = ctx.herdr.first { $0.session == sid && (x.tool != .codex || $0.cwd == x.folder) }
+        let byPlace = x.host.id == "herdr"
+            ? ctx.herdr.first { $0.agent == toolName && $0.cwd == x.folder && ($0.session == nil || x.tool == .codex) }
+            : nil
+        if let h = byID ?? byPlace,
            let exe = ctx.herdrExe {
             x.host = SessionHost(id: "herdr", label: "herdr")
             x.action = .herdr(exe: exe, pane: h.pane, terminal: ctx.resolver.herdrTerminal)
@@ -181,11 +186,12 @@ enum SessionScanner {
             select id, rollout_path, cwd, coalesce(nullif(name,''), title), source, coalesce(originator,''), updated_at
             from threads where archived = 0 and updated_at > \(since) order by updated_at desc limit 30
             """
-        // Codex interactifs en cours, par dossier : leur logiciel hôte se lit dans leurs parents.
+        // Codex interactifs en cours (ils ont un terminal), par dossier : leur logiciel hôte se lit
+        // dans leurs parents. Les services de fond (app-server, exec-server) n'en ont pas.
         var codexByFolder: [String: Int32] = [:]
         for pid in ctx.procs.pids(named: "codex") {
-            let args = ctx.procs.procs[pid]?.args ?? []
-            guard !args.contains(where: { ["app-server", "exec", "mcp-server", "daemon", "proto"].contains($0) }),
+            guard let p = ctx.procs.procs[pid], p.tty != nil,
+                  !p.args.contains(where: { $0.hasPrefix("app-server") || $0.hasPrefix("exec") || $0 == "mcp-server" }),
                   let cwd = ProcTable.cwd(pid) else { continue }
             codexByFolder[cwd] = pid
         }
@@ -217,7 +223,8 @@ enum SessionScanner {
                 action = URL(string: "codex://threads/\(r[0])").map(SessionAction.url) ?? .none
             } else {
                 host = originator.contains("tui") || source == "cli" ? .terminal : .editor
-                if let pid = codexByFolder.removeValue(forKey: r[2]) {
+                // Plusieurs fils du même dossier : souvent le même Codex après « /new ».
+                if let pid = codexByFolder[r[2]] {
                     (host, action, _) = ctx.host(pid: pid, folder: r[2], session: r[0], name: name)
                 }
             }
