@@ -107,7 +107,8 @@ struct SettingsView: View {
 
             Section("Position") {
                 Picker("Bord", selection: $prefs.edge) {
-                    ForEach(DockEdge.allCases) { Text($0.label).tag($0) }
+                    // Dans l'ordre de l'écran : Gauche à gauche, Droite à droite.
+                    ForEach([DockEdge.left, .right]) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 if NSScreen.screens.count > 1 {
