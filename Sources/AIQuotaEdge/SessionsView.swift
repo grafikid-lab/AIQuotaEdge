@@ -82,16 +82,15 @@ struct SessionList: View {
             Spacer(minLength: 0)
             if pinned {
                 Button(action: onUnpin) {
-                    Image(systemName: "pin.fill")
+                    Image(systemName: "xmark")
                         .font(.system(size: 10 * s, weight: .semibold))
-                        .rotationEffect(.degrees(40))
                         .foregroundStyle(inkSecondary)
                         .frame(width: 20 * s, height: 20 * s)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Liste épinglée : clic pour la désépingler")
-                .accessibilityLabel("Désépingler la liste")
+                .help("Fermer la liste épinglée")
+                .accessibilityLabel("Fermer la liste")
                 .transition(.opacity.combined(with: .scale(scale: 0.7)))
             }
         }

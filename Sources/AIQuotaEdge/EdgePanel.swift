@@ -285,13 +285,11 @@ final class EdgePanelController {
             if L.sessions {
                 let c = L.sessCenter
                 overBadge = hypot(p.x - c.x, p.y - c.y) < L.sessHitR + pad
-                if (state.sessionsHovered || state.sessionsPinned) && state.hovered == nil {
+                if state.sessionsPinned || (state.sessionsHovered && state.hovered == nil) {
                     inList = L.list(rows: listRows, progress: 1).insetBy(dx: -pad, dy: -pad).contains(p)
-                } else if state.sessionsPinned {
-                    // Bulle ouverte sur une liste épinglée : la liste reprend dès qu'on quitte l'anneau.
-                    let inBubbleNow = inBubble
-                    if !inBubbleNow, L.list(rows: listRows, progress: 1).contains(p), !col.contains(p) { state.hovered = nil }
                 }
+                // Liste épinglée : la bulle se ferme dès que le pointeur repasse sur la liste.
+                if state.sessionsPinned, state.hovered != nil, inList, !inBubble, !col.contains(p) { state.hovered = nil }
             }
             inside = inCol || inGear || inBubble || overBadge || inList || (L.lipRect.contains(p) && distEdge < L.lipW + pad)
             if inCol && !inGear {

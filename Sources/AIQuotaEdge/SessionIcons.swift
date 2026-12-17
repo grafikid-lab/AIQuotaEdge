@@ -14,6 +14,8 @@ enum HostLook {
         case SessionHost.chatGPTApp.id: return bundle(host.id, "com.openai.codex")
         case SessionHost.antigravityEditor.id: return bundle("com.google.antigravity-ide", "com.google.antigravity")
         case "herdr", SessionHost.terminal.id: return nil
+        case SessionHost.herdrApp.id:
+            return NSRunningApplication.runningApplications(withBundleIdentifier: host.id).first?.bundleURL ?? bundle(host.id)
         default: break
         }
         for x in sessions where x.host == host {
@@ -87,6 +89,7 @@ struct HostGlyph: View {
         let name: String? = {
             switch host.id {
             case "herdr": return "rectangle.split.2x2"
+            case SessionHost.herdrApp.id: return "rectangle.split.2x2.fill"
             case "air", SessionHost.editor.id: return "chevron.left.forwardslash.chevron.right"
             case SessionHost.terminal.id: return "terminal"
             default:

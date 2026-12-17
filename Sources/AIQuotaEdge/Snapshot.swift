@@ -26,7 +26,10 @@ enum Snapshot {
             ("panel-left-claude", .claude, false, .left),
             ("panel-sessions", nil, false, .right),
             ("panel-left-sessions", nil, false, .left),
+            ("panel-pinned-claude", .claude, false, .right),
         ]
+        let savedPin = UserDefaults.standard.object(forKey: "sessionsPinned")
+        defer { UserDefaults.standard.set(savedPin, forKey: "sessionsPinned") }
         let savedEdge = prefs.edge
         for (name, hovered, retracted, edge) in scenes {
             prefs.edge = edge
@@ -34,6 +37,7 @@ enum Snapshot {
             st.hovered = hovered
             st.retracted = retracted
             st.sessionsHovered = name.hasSuffix("sessions")
+            if name.contains("pinned") { st.sessionsPinned = true }
             let L = EdgeLayout(s: prefs.scale, n: prefs.activeProviders.count, edge: edge, sessions: prefs.showSessions)
             // Fond clair et découpe à la taille de la fenêtre : montre si l'ombre est coupée.
             let light = ProcessInfo.processInfo.environment["AIQUOTAEDGE_SNAPSHOT_LIGHT"] != nil

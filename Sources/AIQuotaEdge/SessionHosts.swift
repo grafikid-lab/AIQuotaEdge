@@ -9,6 +9,8 @@ struct SessionHost: Hashable, Sendable {
 
     /// Logiciel non reconnu (tmux, ssh, parent disparu…).
     static let terminal = SessionHost(id: "unknown-terminal", label: "autre terminal")
+    /// App Herdr (bureau), distincte de herdr en terminal.
+    static let herdrApp = SessionHost(id: "dev.herdr.app", label: "Herdr app")
     /// Lancée par AI Quota Edge lui-même (lecture des limites) : jamais listée.
     static let ownApp = SessionHost(id: "self", label: "AI Quota Edge")
     /// Apps des services, nommées comme leur harness.
@@ -34,6 +36,8 @@ enum SessionAction: Equatable, Sendable {
     /// Volet exact de herdr, puis le terminal qui l'affiche au premier plan ; si aucune fenêtre
     /// n'affiche herdr, le terminal est rouvert sur herdr.
     case herdr(exe: String, pane: String, terminal: URL?, attached: Bool)
+    /// App Herdr : affiche l'agent de ce terminal herdr-core (`herdr-app do agent.focus`), app relancée au besoin.
+    case herdrApp(app: URL?, cli: String?, terminal: String?)
     /// Session PhpStorm Air : la fenêtre du projet dans l'IDE (Air n'offre aucun lien vers un onglet).
     case air(ide: URL?, project: String?)
     /// L'app du service (éditeur Antigravity).
@@ -205,6 +209,8 @@ struct HostResolver {
 
     /// Vrai si une fenêtre affiche herdr en ce moment (un client herdr tourne).
     private(set) var herdrAttached = false
+    /// Terminaux de l'app Herdr, lus à la première session qui en dépend.
+    let hcTerminals = Lazy { HerdrCore.terminals() }
 
     init(procs: ProcTable, rules: [HostRule]) {
         self.procs = procs
@@ -245,6 +251,17 @@ struct HostResolver {
                 return Found(host: .ownApp, action: .none)
             }
             let bundleID = app.flatMap { Bundle(url: $0)?.bundleIdentifier }?.lowercased() ?? ""
+            // App Herdr : les terminaux tournent sous son service « Herdr Core » (dev.herdr.core),
+            // qui n'a pas de fenêtre. On vise l'app elle-même, relancée si elle est fermée.
+            if bundleID == "dev.herdr.core" {
+                let herdrApp = NSRunningApplication.runningApplications(withBundleIdentifier: "dev.herdr.app").first?.bundleURL
+                    ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "dev.herdr.app")
+                // Terminal herdr-core de la session : celui dont le processus (au premier plan ou shell) est un ancêtre.
+                let chain = Set(procs.chain(pid))
+                let term = hcTerminals.value.first { chain.contains($0.foreground ?? -1) || chain.contains($0.shell) }
+                if herdrApp == nil && term == nil { return Found(host: .herdrApp, action: .none) }
+                return Found(host: .herdrApp, action: .herdrApp(app: herdrApp, cli: HerdrCore.appCLI, terminal: term?.address))
+            }
             if let rule = rules.first(where: { exe.lowercased().contains($0.match) || (!bundleID.isEmpty && bundleID.contains($0.match)) }) {
                 return Found(host: SessionHost(id: "rule:\(rule.name)", label: rule.name),
                              action: rule.action(app: app, folder: folder, session: session, name: name))
@@ -330,6 +347,55 @@ enum Herdr {
     }
 }
 
+// MARK: - App Herdr (herdr-core)
+
+/// Terminal de herdr-core : adresse (`t1`), shell et programme au premier plan.
+struct HCTerminal: Sendable {
+    let address: String
+    let shell: Int32
+    let foreground: Int32?
+}
+
+/// Valeur calculée une seule fois, à la première demande (la liste herdr-core n'est lue que si une session en dépend).
+final class Lazy<T>: @unchecked Sendable {
+    private var cached: T?
+    private let make: () -> T
+    init(_ make: @escaping () -> T) { self.make = make }
+    var value: T {
+        if let c = cached { return c }
+        let v = make(); cached = v; return v
+    }
+}
+
+enum HerdrCore {
+    private static var bin: String { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path }
+    /// `hc` en ligne de commande (installé par l'app Herdr dans ~/.local/bin).
+    static var cli: String? {
+        let p = bin + "/herdr-core"
+        return FileManager.default.isExecutableFile(atPath: p) ? p : nil
+    }
+    /// `herdr-app` : pilote la fenêtre de l'app.
+    static var appCLI: String? {
+        let p = bin + "/herdr-app"
+        return FileManager.default.isExecutableFile(atPath: p) ? p : nil
+    }
+
+    /// Terminaux vivants : `hc ls`, puis `hc get` pour leurs processus (lecture seule).
+    static func terminals() -> [HCTerminal] {
+        guard let cli, let out = Shell.run(cli, ["ls", "--json"], timeout: 2),
+              let obj = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any],
+              let list = obj["terminals"] as? [[String: Any]] else { return [] }
+        return list.prefix(40).compactMap { t in
+            guard let a = t["address"] as? String, (t["state"] as? String) == "live",
+                  let g = Shell.run(cli, ["get", a, "--json"], timeout: 2),
+                  let d = try? JSONSerialization.jsonObject(with: Data(g.utf8)) as? [String: Any],
+                  let pid = d["pid"] as? Int else { return nil }
+            let fg = (d["foreground"] as? [String: Any])?["pid"] as? Int
+            return HCTerminal(address: a, shell: Int32(pid), foreground: fg.map(Int32.init))
+        }
+    }
+}
+
 // MARK: - PhpStorm Air
 
 /// Session d'agent hébergée par `air-session` (liste locale, sans l'IDE).
@@ -376,6 +442,20 @@ enum SessionOpener {
                 if let terminal { ws.openApplication(at: terminal, configuration: NSWorkspace.OpenConfiguration()) }
             } else {
                 openHerdr(exe, in: terminal)
+            }
+        case .herdrApp(let app, let cli, let terminal):
+            let focus = {
+                guard let cli, let terminal else { return }
+                Task.detached { _ = Shell.run(cli, ["do", "agent.focus", "--terminal", terminal], timeout: 3) }
+            }
+            if NSRunningApplication.runningApplications(withBundleIdentifier: "dev.herdr.app").isEmpty, let app {
+                // App fermée : la rouvrir, puis montrer l'agent une fois la fenêtre prête.
+                ws.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) { _, _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { focus() }
+                }
+            } else {
+                focus()
+                if let app { ws.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) }
             }
         case .air(let ide, let project):
             if let ide, let project {

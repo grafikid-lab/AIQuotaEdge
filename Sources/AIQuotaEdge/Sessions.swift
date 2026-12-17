@@ -125,6 +125,7 @@ enum SessionScanner {
         case .herdr(_, let pane, let t, let attached):
             return "volet herdr \(pane)" + (attached ? "" : " (rouvre herdr dans \(t?.deletingPathExtension().lastPathComponent ?? "Terminal"))")
         case .air(let ide, _): return "projet dans \(ide?.deletingPathExtension().lastPathComponent ?? "?")"
+        case .herdrApp(_, _, let t): return t.map { "agent \($0) dans l'app Herdr" } ?? "app Herdr"
         case .service(let id): return "app \(id.name)"
         }
     }

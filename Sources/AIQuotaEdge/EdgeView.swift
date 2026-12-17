@@ -422,8 +422,8 @@ struct EdgeView: View {
         let L = EdgeLayout(s: prefs.scale, n: ids.count, edge: prefs.edge, sessions: prefs.showSessions)
         let shownIndex = panel.shown.flatMap { ids.firstIndex(of: $0) }
         let progress: Double = (shownIndex != nil && !panel.retracted) ? 1 : 0
-        // Survol d'un anneau de service : la bulle passe devant la liste épinglée.
-        let listOpen = L.sessions && (panel.sessionsHovered || panel.sessionsPinned) && !panel.retracted && panel.hovered == nil
+        // Liste épinglée : elle reste ouverte, la bulle d'un anneau survolé passe par-dessus.
+        let listOpen = L.sessions && (panel.sessionsHovered || panel.sessionsPinned) && !panel.retracted
         let listLayout = SessionList.layout(sessions.sessions, maxRows: L.maxListRows)
         let listRows = max(listLayout.rows.count + (listLayout.hidden > 0 ? 1 : 0), 1)
 
@@ -440,7 +440,7 @@ struct EdgeView: View {
                 SessionList(sessions: sessions.sessions, all: sessions.all, hidden: prefs.hiddenHosts,
                             pinned: panel.sessionsPinned,
                             onToggleHost: { prefs.setHost($0.id, visible: prefs.hiddenHosts.contains($0.id)) },
-                            onUnpin: { panel.sessionsPinned = false },
+                            onUnpin: { panel.sessionsPinned = false; panel.sessionsHovered = false },
                             maxRows: L.maxListRows, hideNames: prefs.hideSessionNames,
                             s: L.s, onOpen: { sessions.open($0) }, hoveredRow: panel.hoveredSessionRow,
                             highlightRow: panel.lastSessionRow,
@@ -480,6 +480,18 @@ struct EdgeView: View {
                              onOpen: { prefs.open(id) },
                              onOpenHover: { panel.openHover = $0 })
                     .frame(width: L.bubbleW - L.overlap, height: L.bubbleH, alignment: .topLeading)
+                    // Au-dessus de la liste épinglée : carte opaque qui la masque proprement.
+                    .background {
+                        if listOpen {
+                            UnevenRoundedRectangle(cornerRadii: .init(
+                                topLeading: L.edge == .right ? 18 * L.s : 0, bottomLeading: L.edge == .right ? 18 * L.s : 0,
+                                bottomTrailing: L.edge == .right ? 0 : 18 * L.s, topTrailing: L.edge == .right ? 0 : 18 * L.s),
+                                style: .continuous)
+                                .fill(panelInk)
+                                .shadow(color: .black.opacity(0.45), radius: 14 * L.s, x: 0, y: 6 * L.s)
+                                .padding(L.edge == .right ? .trailing : .leading, -L.overlap)
+                        }
+                    }
                     .offset(x: L.edge == .right ? b.minX : b.minX + L.overlap, y: b.minY)
                     .transition(.settle(from: L.edge == .right ? .trailing : .leading))
                     .id(id)
