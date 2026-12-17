@@ -7,11 +7,17 @@ struct SessionHost: Hashable, Sendable {
     let id: String
     let label: String
 
-    static let terminal = SessionHost(id: "terminal", label: "terminal")
-    static let claudeApp = SessionHost(id: "com.anthropic.claudefordesktop", label: "app Claude")
-    static let chatGPTApp = SessionHost(id: "com.openai.chat", label: "app ChatGPT")
+    /// Logiciel non reconnu (tmux, ssh, parent disparu…).
+    static let terminal = SessionHost(id: "unknown-terminal", label: "autre terminal")
+    /// Lancée par AI Quota Edge lui-même (lecture des limites) : jamais listée.
+    static let ownApp = SessionHost(id: "self", label: "AI Quota Edge")
+    /// Apps des services, nommées comme leur harness.
+    static let claudeApp = SessionHost(id: "com.anthropic.claudefordesktop", label: "Claude Code")
+    static let chatGPTApp = SessionHost(id: "com.openai.chat", label: "Codex")
+    static let antigravityEditor = SessionHost(id: "antigravity-editor", label: "Antigravity")
     static let editor = SessionHost(id: "editor", label: "éditeur")
-    static let antigravityEditor = SessionHost(id: "antigravity-editor", label: "éditeur Antigravity")
+    /// Toujours proposés dans les réglages, même avant d'avoir vu une session.
+    static let defaults: [SessionHost] = [chatGPTApp, claudeApp, antigravityEditor]
 }
 
 /// Ce que fait un clic sur la session.
@@ -25,8 +31,9 @@ enum SessionAction: Equatable, Sendable {
     case openFolder(app: URL, folder: String)
     /// Onglet exact de Terminal ou iTerm2, retrouvé par son tty.
     case terminalTab(app: URL, bundleID: String, tty: String)
-    /// Volet exact de herdr, puis le terminal qui l'affiche au premier plan.
-    case herdr(exe: String, pane: String, terminal: URL?)
+    /// Volet exact de herdr, puis le terminal qui l'affiche au premier plan ; si aucune fenêtre
+    /// n'affiche herdr, le terminal est rouvert sur herdr.
+    case herdr(exe: String, pane: String, terminal: URL?, attached: Bool)
     /// Session PhpStorm Air : la fenêtre du projet dans l'IDE (Air n'offre aucun lien vers un onglet).
     case air(ide: URL?, project: String?)
     /// L'app du service (éditeur Antigravity).
@@ -196,14 +203,24 @@ struct HostResolver {
         var airHost: Int32? = nil
     }
 
+    /// Vrai si une fenêtre affiche herdr en ce moment (un client herdr tourne).
+    private(set) var herdrAttached = false
+
     init(procs: ProcTable, rules: [HostRule]) {
         self.procs = procs
         self.rules = rules
         for pid in procs.pids(named: "herdr") where !(procs.procs[pid]?.args.contains("server") ?? true) {
+            herdrAttached = true
             if let app = procs.chain(pid).lazy.compactMap({ Self.appBundle(procs.exe($0)) }).first {
                 herdrTerminal = app
+                UserDefaults.standard.set(app.path, forKey: "herdrTerminal")
                 break
             }
+        }
+        // Aucun client : le dernier terminal vu avec herdr servira à le rouvrir.
+        if herdrTerminal == nil, let p = UserDefaults.standard.string(forKey: "herdrTerminal"),
+           FileManager.default.fileExists(atPath: p) {
+            herdrTerminal = URL(fileURLWithPath: p)
         }
     }
 
@@ -222,6 +239,11 @@ struct HostResolver {
                 return Found(host: SessionHost(id: "herdr", label: "herdr"), action: herdrTerminal.map(SessionAction.activate) ?? .none)
             }
             let app = Self.appBundle(exe)
+            // N'importe quelle copie d'AI Quota Edge (même identifiant), y compris celle-ci.
+            if let app, Bundle(url: app)?.bundleIdentifier == Bundle.main.bundleIdentifier
+                || app.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL {
+                return Found(host: .ownApp, action: .none)
+            }
             let bundleID = app.flatMap { Bundle(url: $0)?.bundleIdentifier }?.lowercased() ?? ""
             if let rule = rules.first(where: { exe.lowercased().contains($0.match) || (!bundleID.isEmpty && bundleID.contains($0.match)) }) {
                 return Found(host: SessionHost(id: "rule:\(rule.name)", label: rule.name),
@@ -348,9 +370,13 @@ enum SessionOpener {
             if !selectTab(bundleID: bundleID, tty: tty) {
                 ws.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
             }
-        case .herdr(let exe, let pane, let terminal):
-            Task.detached { _ = Shell.run(exe, ["agent", "focus", pane], timeout: 2) }
-            if let terminal { ws.openApplication(at: terminal, configuration: NSWorkspace.OpenConfiguration()) }
+        case .herdr(let exe, let pane, let terminal, let attached):
+            _ = Shell.run(exe, ["agent", "focus", pane], timeout: 2)
+            if attached {
+                if let terminal { ws.openApplication(at: terminal, configuration: NSWorkspace.OpenConfiguration()) }
+            } else {
+                openHerdr(exe, in: terminal)
+            }
         case .air(let ide, let project):
             if let ide, let project {
                 ws.open([URL(fileURLWithPath: project)], withApplicationAt: ide, configuration: NSWorkspace.OpenConfiguration())
@@ -359,6 +385,30 @@ enum SessionOpener {
             }
         case .service(let id): Prefs.shared.open(id)
         }
+    }
+
+    /// Rouvre herdr dans un terminal : Ghostty (`-e`, documenté par `ghostty --help`), sinon Terminal.
+    private static func openHerdr(_ exe: String, in terminal: URL?) {
+        let ws = NSWorkspace.shared
+        let id = terminal.flatMap { Bundle(url: $0)?.bundleIdentifier }?.lowercased() ?? ""
+        if id == "com.mitchellh.ghostty", let terminal {
+            let c = NSWorkspace.OpenConfiguration()
+            c.createsNewApplicationInstance = true
+            c.arguments = ["-e", exe]
+            ws.openApplication(at: terminal, configuration: c)
+            return
+        }
+        // Chemin d'exécutable sans guillemet ni caractère spécial : rien à échapper.
+        guard exe.range(of: #"^[A-Za-z0-9/._ -]+$"#, options: .regularExpression) != nil else { return }
+        let quoted = exe
+        let src = """
+        tell application id "com.apple.Terminal"
+          do script "'\(quoted)'"
+          activate
+        end tell
+        """
+        var err: NSDictionary?
+        _ = NSAppleScript(source: src)?.executeAndReturnError(&err)
     }
 
     /// Sélectionne l'onglet dont le tty est `tty` (macOS demande une fois l'autorisation de piloter l'app).

@@ -81,11 +81,10 @@ struct SettingsView: View {
 
             if prefs.showSessions {
                 Section {
-                    let hosts = prefs.knownHosts.sorted { $0.value.localizedCaseInsensitiveCompare($1.value) == .orderedAscending }
-                    if hosts.isEmpty {
-                        Text("Aucun logiciel vu pour l'instant.").foregroundStyle(.secondary)
-                    }
-                    ForEach(hosts, id: \.key) { id, label in
+                    let seen = prefs.knownHosts.filter { k, _ in !SessionHost.defaults.contains { $0.id == k } }
+                        .sorted { $0.value.localizedCaseInsensitiveCompare($1.value) == .orderedAscending }
+                    let hosts = SessionHost.defaults.map { ($0.id, $0.label) } + seen.map { ($0.key, $0.value) }
+                    ForEach(hosts, id: \.0) { id, label in
                         Toggle(label.prefix(1).uppercased() + label.dropFirst(), isOn: Binding(get: { !prefs.hiddenHosts.contains(id) },
                                                     set: { prefs.setHost(id, visible: $0) }))
                     }
@@ -100,9 +99,9 @@ struct SettingsView: View {
                         Button("Modifier…") { HostRule.reveal() }
                     }
                 } header: {
-                    Text("Logiciels")
+                    Text("Afficher les sessions de")
                 } footer: {
-                    Text("Le logiciel se reconnaît aux processus parents de chaque session : PhpStorm Air, herdr, Ghostty, Terminal, iTerm2, les éditeurs… Une case décochée masque ses sessions.")
+                    Text("Le logiciel (harness) où tourne chaque session se reconnaît à ses processus parents : Codex, Claude Code, Antigravity, PhpStorm Air, herdr, Terminal, iTerm2… Les autres apparaissent ici dès leur première session. Une case décochée masque leurs sessions.")
                 }
             }
 

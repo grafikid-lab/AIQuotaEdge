@@ -78,7 +78,7 @@ enum SessionScanner {
         if tools.contains(.claude) { out += claude(now, &ctx) }
         if tools.contains(.codex) { out += codex(now, &ctx) }
         if tools.contains(.antigravity) { out += antigravity(now, &ctx) }
-        out = out.map { enrich($0, ctx) }
+        out = out.filter { $0.host != .ownApp }.map { enrich($0, ctx) }
         return out.sorted { ($0.phase, -$0.since.timeIntervalSince1970) < ($1.phase, -$1.since.timeIntervalSince1970) }
     }
 
@@ -96,7 +96,7 @@ enum SessionScanner {
         if let h = byID ?? byPlace,
            let exe = ctx.herdrExe {
             x.host = SessionHost(id: "herdr", label: "herdr")
-            x.action = .herdr(exe: exe, pane: h.pane, terminal: ctx.resolver.herdrTerminal)
+            x.action = .herdr(exe: exe, pane: h.pane, terminal: ctx.resolver.herdrTerminal, attached: ctx.resolver.herdrAttached)
             if let (p, asks) = herdrPhase(h.status) { x.phase = p; x.asks = asks }
         }
         return x
@@ -122,7 +122,8 @@ enum SessionScanner {
         case .activate(let app): return "app \(app.deletingPathExtension().lastPathComponent)"
         case .openFolder(let app, _): return "dossier dans \(app.deletingPathExtension().lastPathComponent)"
         case .terminalTab(_, _, let tty): return "onglet \(tty)"
-        case .herdr(_, let pane, _): return "volet herdr \(pane)"
+        case .herdr(_, let pane, let t, let attached):
+            return "volet herdr \(pane)" + (attached ? "" : " (rouvre herdr dans \(t?.deletingPathExtension().lastPathComponent ?? "Terminal"))")
         case .air(let ide, _): return "projet dans \(ide?.deletingPathExtension().lastPathComponent ?? "?")"
         case .service(let id): return "app \(id.name)"
         }
@@ -218,11 +219,14 @@ enum SessionScanner {
             let originator = r[5].lowercased()
             var host: SessionHost
             var action: SessionAction = .none
-            if originator.contains("desktop") {
+            let inTerminal = originator.contains("tui") || source == "cli"
+            // L'app Codex montre aussi les fils lancés en terminal : un fil dont le terminal est
+            // fermé (aucun Codex en cours dans son dossier) se rouvre dans l'app.
+            if originator.contains("desktop") || (inTerminal && codexByFolder[r[2]] == nil) {
                 host = .chatGPTApp
                 action = URL(string: "codex://threads/\(r[0])").map(SessionAction.url) ?? .none
             } else {
-                host = originator.contains("tui") || source == "cli" ? .terminal : .editor
+                host = inTerminal ? .terminal : .editor
                 // Plusieurs fils du même dossier : souvent le même Codex après « /new ».
                 if let pid = codexByFolder[r[2]] {
                     (host, action, _) = ctx.host(pid: pid, folder: r[2], session: r[0], name: name)

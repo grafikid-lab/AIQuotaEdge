@@ -62,18 +62,19 @@ Estimation des tokens consommés depuis le début de la fenêtre hebdomadaire (r
 Les tarifs sont dans [`Resources/prices.json`](Resources/prices.json) (dollars par million de tokens, plus des alias de noms de modèles). L'app livre sa copie et, si « Garder les prix à jour » est actif, télécharge une fois par jour la version publiée ici pour chiffrer les nouveaux modèles sans attendre une version de l'app. Une liste invalide est ignorée. Pour ajouter un modèle : modifier ce fichier, changer `updated`, pousser.
 
 ## Sessions ouvertes
-Un anneau en tête de colonne, découpé en une part par session ouverte, compte au centre les sessions qui **t'attendent** : elles ont fini leur tour depuis moins de 2 h. Parts orange : t'attend ; turquoise : au travail ; grises : inactives. Panneau rentré, un repère orange reste visible tant qu'une session t'attend. Au survol, la liste montre chaque session avec un point d'état (orange : t'attend, turquoise : travaille, cercle vide : inactive), son nom, son dossier et le service. Chaque ligne nomme le logiciel où tourne la session, reconnu à ses processus parents, et un clic l'y ouvre :
+Un anneau en tête de colonne, découpé en une part par session ouverte, compte au centre les sessions qui **t'attendent** : elles ont fini leur tour depuis moins de 2 h. Parts orange : t'attend ; turquoise : au travail ; grises : inactives. Panneau rentré, un repère orange reste visible tant qu'une session t'attend. Au survol, la liste montre chaque session avec un point d'état (orange : t'attend, turquoise : travaille, cercle vide : inactive), son nom, son dossier et le service. Chaque ligne commence par le logiciel (harness) où tourne la session, reconnu à ses processus parents, puis l'agent s'il diffère (« PhpStorm Air · Claude Code · dossier ») ; un clic l'y ouvre :
 
 | Logiciel | Un clic ouvre |
 |---|---|
-| App Claude, app ChatGPT | la session (`claude://code/continue`, `codex://threads/…`) |
+| Claude Code (app Claude), Codex (app ChatGPT) | la session (`claude://code/continue`, `codex://threads/…`) ; un fil Codex lancé dans un terminal fermé depuis se rouvre aussi dans l'app Codex |
 | PhpStorm Air (et les autres IDE JetBrains) | la fenêtre du projet (Air n'offre aucun lien vers l'onglet d'une session) |
-| herdr | le volet de l'agent (`herdr agent focus`), puis le terminal qui affiche herdr |
+| herdr | le volet de l'agent (`herdr agent focus`), puis le terminal qui affiche herdr ; si aucune fenêtre n'affiche herdr, il est rouvert dans le dernier terminal où il tournait (Ghostty ou Terminal) |
 | Terminal, iTerm2 | l'onglet de la session (macOS demande une fois l'autorisation de piloter l'app) |
 | Terminal d'un éditeur (PhpStorm, VS Code, Cursor, Zed) | la fenêtre du projet |
+| Antigravity (éditeur) | l'app |
 | Autre app (Ghostty, Warp…) | l'app |
 
-Ouvrir une session qui t'attend la fait passer en inactive. Réglages, section « Logiciels » : une case par logiciel déjà vu masque ses sessions ; « Règles personnelles » ouvre `~/Library/Application Support/AIQuotaEdge/hosts.json`, où chacun nomme un logiciel non reconnu et dit comment l'ouvrir :
+Ouvrir une session qui t'attend la fait passer en inactive. Réglages, section « Afficher les sessions de » : une case par logiciel (Codex, Claude Code et Antigravity d'office, les autres dès leur première session) masque ses sessions ; « Règles personnelles » ouvre `~/Library/Application Support/AIQuotaEdge/hosts.json`, où chacun nomme un logiciel non reconnu et dit comment l'ouvrir :
 
 ```json
 { "hosts": [

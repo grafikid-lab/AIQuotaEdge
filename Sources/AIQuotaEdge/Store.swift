@@ -48,7 +48,12 @@ final class Prefs: ObservableObject {
         showSessions = d.object(forKey: "showSessions") as? Bool ?? true
         hideSessionNames = d.object(forKey: "hideSessionNames") as? Bool ?? false
         hiddenHosts = Set(d.stringArray(forKey: "hiddenHosts") ?? [])
-        knownHosts = d.dictionary(forKey: "knownHosts") as? [String: String] ?? [:]
+        // Anciennes entrées de la 1.5 : l'app elle-même et l'ancien « terminal » non reconnu.
+        let hosts = (d.dictionary(forKey: "knownHosts") as? [String: String] ?? [:])
+            .filter { k, _ in k != "terminal" && k != "self" && k != Bundle.main.bundleIdentifier
+                && !SessionHost.defaults.contains { $0.id == k } }
+        d.set(hosts, forKey: "knownHosts")
+        knownHosts = hosts
         let e = d.dictionary(forKey: "enabled") ?? [:]
         let c = d.dictionary(forKey: "colors") ?? [:]
         let p = d.dictionary(forKey: "plans") ?? [:]

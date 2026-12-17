@@ -91,7 +91,7 @@ struct SessionList: View {
                     .font(.system(size: 10.5 * s))
                     .foregroundStyle(inkSecondary)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(.tail)
             }
         }
         .contentShape(Rectangle())
@@ -133,10 +133,21 @@ struct SessionList: View {
         }
     }
 
+    /// Nom court de l'agent, après le logiciel qui l'héberge.
+    static func agent(_ t: ProviderID) -> String {
+        switch t {
+        case .claude: return "Claude"
+        case .codex: return "Codex"
+        case .antigravity: return "Gemini"
+        default: return t.name
+        }
+    }
+
     private func detail(_ x: AgentSession) -> String {
-        var parts = [x.tool.name]
+        // Le logiciel (harness) d'abord ; l'agent seulement s'il diffère (Claude Code dans PhpStorm Air).
+        var parts = [x.host.label]
+        if x.host.label != x.tool.name { parts.append(Self.agent(x.tool)) }
         if !hideNames, let f = SessionScanner.folderName(x.folder) { parts.append(f) }
-        parts.append(x.host.label)
         return parts.joined(separator: " · ")
     }
 
