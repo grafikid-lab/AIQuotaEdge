@@ -6,7 +6,7 @@ Panneau natif macOS, collé au bord de l'écran, qui affiche d'un coup d'œil la
 
 ![Démonstration d'AI Quota Edge](docs/promo.gif)
 
-[Vidéo en haute définition (MP4)](docs/promo.mp4)
+Vidéos en haute définition (MP4) : [les quotas](docs/video/quotas.mp4) (20 s) · [les sessions](docs/video/sessions.mp4) (28 s)
 
 - Un anneau par service, aux couleurs de la marque ; survol : fenêtres 5 h et semaine, remise à zéro, coût de la semaine en équivalent API.
 - Clic sur le nom : ouvre l'app du service. Glisser le panneau pour le déplacer le long du bord.
@@ -102,7 +102,7 @@ Sources, lues en local et en lecture seule (formats internes, non documentés) :
 - `AIQuotaEdge --update` : cherche et installe la dernière version publiée.
 - `AIQuotaEdge --icon <dossier>` : redessine l'icône en PNG (16 à 1024 px) ; `iconutil` en fait `Resources/AppIcon.icns`.
 - `AIQuotaEdge --promo <sortie.mp4>` : regénère la vidéo de présentation (valeurs de démonstration, ffmpeg requis).
-- `AIQuotaEdge --snapshot <dossier>` : rend le panneau et les réglages en PNG (vérification sans permission d'écran).
+- `AIQuotaEdge --snapshot <dossier>` : rend le panneau et les réglages en PNG (vérification sans permission d'écran). Avec `AIQUOTAEDGE_SNAPSHOT_REEL=1`, ajoute dans `<dossier>/reel` les scènes des vidéos de `docs/video/` (valeurs de démonstration, sessions d'exemple).
 
 ## Mises à jour
 
