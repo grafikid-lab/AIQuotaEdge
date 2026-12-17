@@ -104,9 +104,52 @@ final class PanelState: ObservableObject {
     /// Survol de la pastille des sessions : la liste s'ouvre.
     @Published var sessionsHovered = false
     @Published var hoveredSessionRow: String?
+    /// Dernière ligne survolée : le surlignage s'efface sur place au lieu de remonter en haut.
+    @Published var lastSessionRow: String?
+    @Published var gearHovered = false
     /// Vrai juste après un glisser, pour que le relâchement n'ouvre pas l'app de l'anneau.
     var suppressTap = false
     var shown: ProviderID? { hovered }
+}
+
+// MARK: - Mouvement
+
+/// Langage de mouvement : ressorts amortis façon système, retours de survol courts, sorties plus
+/// rapides que les entrées. « Réduire les animations » (Accessibilité) : fondus courts, sans
+/// déplacement, ni échelle, ni flou.
+enum Motion {
+    static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    static func spring(_ response: Double, _ damping: Double) -> Animation {
+        reduced ? .easeOut(duration: 0.15) : .spring(response: response, dampingFraction: damping)
+    }
+    /// Retour de survol : immédiat, sans rebond.
+    static let hover: Animation = .easeOut(duration: 0.16)
+    /// Contenu qui arrive une fois la forme sortie.
+    static var contentIn: Animation { reduced ? .easeOut(duration: 0.15) : .easeOut(duration: 0.26).delay(0.1) }
+    static let contentOut: Animation = .easeOut(duration: 0.08)
+    /// Chiffres qui changent.
+    static var value: Animation { spring(0.5, 0.9) }
+}
+
+/// Le contenu se pose : léger flou qui se dissipe et échelle 0,97 vers 1, ancrée côté colonne.
+private struct Settle: ViewModifier {
+    let active: Bool
+    let anchor: UnitPoint
+    func body(content: Content) -> some View {
+        content
+            .opacity(active ? 0 : 1)
+            .blur(radius: active ? 4 : 0)
+            .scaleEffect(active ? 0.97 : 1, anchor: anchor)
+    }
+}
+
+extension AnyTransition {
+    static func settle(from anchor: UnitPoint) -> AnyTransition {
+        let arrive: AnyTransition = Motion.reduced ? .opacity
+            : .modifier(active: Settle(active: true, anchor: anchor), identity: Settle(active: false, anchor: anchor))
+        return .asymmetric(insertion: arrive.animation(Motion.contentIn),
+                           removal: .opacity.animation(Motion.contentOut))
+    }
 }
 
 let panelInk = Color(.sRGB, red: 0.035, green: 0.035, blue: 0.04)
@@ -266,6 +309,9 @@ struct DetailBubble: View {
                     Image(systemName: openHover ? "arrow.up.forward.app.fill" : "arrow.up.forward.app")
                         .font(.system(size: 11 * s, weight: .semibold))
                         .foregroundStyle(color)
+                        .contentTransition(.symbolEffect(.replace))
+                        .offset(x: openHover && !Motion.reduced ? 1.5 * s : 0, y: openHover && !Motion.reduced ? -1.5 * s : 0)
+                        .animation(Motion.spring(0.28, 0.8), value: openHover)
                         .fixedSize()
                 }
                 .contentShape(Rectangle())
@@ -378,21 +424,24 @@ struct EdgeView: View {
         ZStack(alignment: .topLeading) {
             GooBackground(layout: L, bubbleRow: Double(shownIndex ?? lastRow(ids)), bubbleProgress: progress,
                           listRows: listRows, listProgress: listOpen ? 1 : 0)
-                .animation(.spring(response: 0.42, dampingFraction: 0.78), value: progress)
-                .animation(.spring(response: 0.38, dampingFraction: 0.86), value: shownIndex)
-                .animation(.spring(response: 0.42, dampingFraction: 0.8), value: listOpen)
+                .animation(Motion.spring(0.42, 0.8), value: progress)
+                .animation(Motion.spring(0.38, 0.88), value: shownIndex)
+                .animation(Motion.spring(0.42, 0.82), value: listOpen)
 
             // Liste des sessions
             if listOpen {
                 let b = L.list(rows: listRows, progress: 1)
                 SessionList(sessions: sessions.sessions, maxRows: L.maxListRows, hideNames: prefs.hideSessionNames,
                             s: L.s, onOpen: { sessions.open($0) }, hoveredRow: panel.hoveredSessionRow,
-                            onRowHover: { panel.hoveredSessionRow = $0; panel.openHover = $0 != nil })
+                            highlightRow: panel.lastSessionRow,
+                            onRowHover: {
+                                panel.hoveredSessionRow = $0
+                                if let r = $0 { panel.lastSessionRow = r }
+                                panel.openHover = $0 != nil
+                            })
                     .frame(width: L.listW - L.overlap, height: b.height, alignment: .topLeading)
                     .offset(x: L.edge == .right ? b.minX : b.minX + L.overlap, y: b.minY)
-                    .transition(.asymmetric(
-                        insertion: .opacity.animation(.easeOut(duration: 0.22).delay(0.12)),
-                        removal: .opacity.animation(.easeOut(duration: 0.08))))
+                    .transition(.settle(from: L.edge == .right ? .topTrailing : .topLeading))
             }
 
             // Sessions : anneau en tête de colonne, filet avant les services
@@ -417,9 +466,7 @@ struct EdgeView: View {
                              onOpenHover: { panel.openHover = $0 })
                     .frame(width: L.bubbleW - L.overlap, height: L.bubbleH, alignment: .topLeading)
                     .offset(x: L.edge == .right ? b.minX : b.minX + L.overlap, y: b.minY)
-                    .transition(.asymmetric(
-                        insertion: .opacity.animation(.easeOut(duration: 0.22).delay(0.12)),
-                        removal: .opacity.animation(.easeOut(duration: 0.08))))
+                    .transition(.settle(from: L.edge == .right ? .trailing : .leading))
                     .id(id)
             }
 
@@ -428,13 +475,21 @@ struct EdgeView: View {
                 let c = L.ringCenter(i)
                 let st = store.state(id)
                 let pct = store.ringPercent(id)
+                // Survol : l'anneau visé grossit à peine, les autres s'effacent un peu (mise au point).
+                let focused = panel.hovered == id && !panel.retracted
+                let dimmed = panel.hovered != nil && !focused && !panel.retracted
                 VStack(spacing: 7 * L.s) {
                     UsageRing(id: id, percent: pct, available: st.usage != nil,
                               style: prefs.ringStyle(id, fraction: (pct ?? 0) / 100), layout: L)
+                        .scaleEffect(focused && !Motion.reduced ? 1.06 : 1)
                     Text(label(st, pct))
                         .font(.system(size: 14 * L.s, weight: .semibold).monospacedDigit())
                         .foregroundStyle(st.usage != nil ? Color.white : inkSecondary)
+                        .contentTransition(.numericText(value: pct ?? 0))
+                        .animation(Motion.value, value: pct)
                 }
+                .opacity(dimmed ? 0.62 : 1)
+                .animation(Motion.spring(0.3, 0.86), value: panel.hovered)
                 .frame(width: L.colW)
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -452,11 +507,14 @@ struct EdgeView: View {
             Button(action: openSettings) {
                 Image(systemName: "gearshape")
                     .font(.system(size: 13 * L.s, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.42))
+                    .foregroundStyle(.white.opacity(panel.gearHovered ? 0.85 : 0.42))
                     .frame(width: L.gearD, height: L.gearD)
+                    .background(Circle().fill(Color.white.opacity(panel.gearHovered ? 0.07 : 0)))
                     .contentShape(Circle())
+                    .animation(Motion.hover, value: panel.gearHovered)
             }
             .buttonStyle(GearStyle())
+            .onHover { panel.gearHovered = $0 }
             .position(L.gearCenter)
             .help("Réglages")
             .accessibilityLabel("Réglages")
@@ -468,6 +526,7 @@ struct EdgeView: View {
                     .frame(width: 3 * L.s, height: 18 * L.s)
                     .position(x: L.mx(L.width - L.colW + 7 * L.s), y: L.ringCenter(i).y + 13 * L.s)
                     .opacity(panel.retracted ? 1 : 0)
+                    .animation(Motion.hover.delay(panel.retracted ? 0.18 : 0), value: panel.retracted)
             }
             // Panneau rentré : repère orange tant qu'une session t'attend
             if L.sessions {
@@ -480,7 +539,7 @@ struct EdgeView: View {
         }
         .frame(width: L.width, height: L.height, alignment: .topLeading)
         .offset(x: panel.retracted ? L.retractDistance * L.retractSign : 0)
-        .animation(.spring(response: 0.45, dampingFraction: 0.86), value: panel.retracted)
+        .animation(Motion.spring(0.45, 0.88), value: panel.retracted)
         .environment(\.colorScheme, .dark)
     }
 
@@ -499,7 +558,7 @@ private struct GearStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(Circle().fill(Color.white.opacity(configuration.isPressed ? 0.12 : 0)))
-            .scaleEffect(configuration.isPressed ? 0.94 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !Motion.reduced ? 0.92 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }

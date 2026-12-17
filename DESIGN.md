@@ -33,7 +33,11 @@ SF Pro système. Pourcentage sous l'anneau 14 semibold chiffres tabulaires ; bul
 - **Réglages** : `Form` natif groupé (Services, Ouvrir depuis la bulle, Anneau, Position, Actualisation, Système), apparence système, aucune couleur propre hors les pastilles de service.
 
 ## Mouvement
-Un seul geste signature : la bulle s'extrude de la colonne comme une goutte (ressort 0.42 s, amortissement 0.78) et glisse d'une rangée à l'autre (0.38 s). Le texte de la bulle apparaît 120 ms après. Rentrée au bord : ressort 0.45 s.
+Un seul geste signature : la bulle s'extrude de la colonne comme une goutte (ressort 0.42 s, amortissement 0.8) et glisse d'une rangée à l'autre (0.38 s, 0.88). Son contenu se pose 100 ms après : fondu, flou 4 pt qui se dissipe, échelle 0,97 vers 1 ancrée côté colonne (0.26 s) ; il sort en 80 ms. Rentrée au bord : ressort 0.45 s.
+
+Retours de survol, tous discrets (enum `Motion`) : l'anneau visé grossit de 6 % et les autres passent à 62 % d'opacité ; un seul surlignage glisse d'une ligne de session à l'autre, comme dans un menu macOS ; la roue des réglages s'éclaire ; la flèche « ouvrir » se remplit et avance d'un pas. Les chiffres changent en roulant (`numericText`). Sorties plus rapides que les entrées, aucun rebond visible.
+
+« Réduire les animations » (Accessibilité) : fondus de 0.15 s seulement, sans échelle, flou ni déplacement.
 
 ## Glyphes
 Dessinés au trait blanc (`Marks.swift`), évocations géométriques et non logos officiels : fleur à six maillons (Codex), étoile à douze rayons (Claude), arche sur deux pieds (Antigravity), lunettes de pilote (Copilot), cube isométrique (Cursor).

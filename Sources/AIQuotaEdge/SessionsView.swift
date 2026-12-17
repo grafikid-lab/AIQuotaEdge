@@ -17,6 +17,8 @@ struct SessionList: View {
     let onOpen: (AgentSession) -> Void
     /// Ligne survolée (gardée dans PanelState : pas de @State sans les macros SwiftUI).
     let hoveredRow: String?
+    /// Ligne où se tient le surlignage (la dernière survolée).
+    var highlightRow: String? = nil
     let onRowHover: (String?) -> Void
 
     /// Lignes montrées, et nombre de sessions cachées faute de place.
@@ -38,6 +40,7 @@ struct SessionList: View {
                     .frame(height: 38 * s, alignment: .leading)
             }
             ForEach(rows) { x in row(x).frame(height: 38 * s) }
+                .background(alignment: .topLeading) { highlight(rows) }
             if hidden > 0 {
                 Text("+ \(hidden) autre\(hidden > 1 ? "s" : "") session\(hidden > 1 ? "s" : "") plus ancienne\(hidden > 1 ? "s" : "")")
                     .font(.system(size: 10.5 * s, weight: .medium))
@@ -77,7 +80,6 @@ struct SessionList: View {
                     Text(hideNames ? x.tool.name : x.name)
                         .font(.system(size: 12 * s, weight: .semibold))
                         .foregroundStyle(x.phase == .idle ? Color.white.opacity(0.72) : .white)
-                        .underline(hoveredRow == x.id && x.canOpen, color: .white.opacity(0.5))
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 0)
@@ -98,7 +100,7 @@ struct SessionList: View {
 
         if x.canOpen {
             Button { onOpen(x) } label: { content }
-                .buttonStyle(.plain)
+                .buttonStyle(RowPress())
                 .onHover { inside in
                     if inside { onRowHover(x.id) } else if hoveredRow == x.id { onRowHover(nil) }
                     if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
@@ -112,6 +114,21 @@ struct SessionList: View {
                 .help("Ouverte dans \(x.host.label) : pas de lien direct vers cette session.")
                 .accessibilityElement(children: .combine)
         }
+    }
+
+    /// Un seul surlignage qui glisse d'une ligne à l'autre, comme dans un menu macOS.
+    private func highlight(_ rows: [AgentSession]) -> some View {
+        let i = highlightRow.flatMap { id in rows.firstIndex { $0.id == id } }
+        let on = hoveredRow != nil && i != nil
+        return RoundedRectangle(cornerRadius: 9 * s, style: .continuous)
+            .fill(Color.white.opacity(0.07))
+            .frame(height: 38 * s)
+            .padding(.horizontal, -7 * s)
+            .offset(y: CGFloat(i ?? 0) * 38 * s)
+            .opacity(on ? 1 : 0)
+            .animation(Motion.spring(0.3, 0.86), value: i)
+            .animation(on ? Motion.hover : .easeOut(duration: 0.2), value: on)
+            .allowsHitTesting(false)
     }
 
     private func dot(_ p: AgentSession.Phase) -> some View {
@@ -190,9 +207,12 @@ struct SessionRingMark: View {
                         .trim(from: a + gap / 2, to: a + 1 / Double(n) - gap / 2)
                         .stroke(phaseColor(x.phase), style: StrokeStyle(lineWidth: L.ringStroke, lineCap: .butt))
                         .rotationEffect(.degrees(-90))
+                        .animation(.easeOut(duration: 0.35), value: x.phase)
                 }
                 Text("\(waiting)")
                     .font(.system(size: 21 * L.s, weight: .semibold).monospacedDigit())
+                    .contentTransition(.numericText(value: Double(waiting)))
+                    .animation(Motion.value, value: waiting)
                     .foregroundStyle(waiting > 0 ? SessionInk.waiting : inkSecondary)
                     .tracking(-0.4 * L.s)
             }
@@ -203,5 +223,14 @@ struct SessionRingMark: View {
                 .lineLimit(1)
         }
         .frame(width: L.colW)
+    }
+}
+
+/// Appui sur une ligne de session : bref assombrissement, sans déplacement.
+private struct RowPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .animation(.easeOut(duration: configuration.isPressed ? 0.06 : 0.2), value: configuration.isPressed)
     }
 }
