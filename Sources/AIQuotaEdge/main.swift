@@ -1,0 +1,80 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var edge: EdgePanelController!
+    private var statusItem: NSStatusItem!
+    private var settingsWindow: NSWindow?
+    private var visibleItem: NSMenuItem!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--snapshot"), args.indices.contains(i + 1) {
+            Task { @MainActor in
+                await Snapshot.run(to: args[i + 1])
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        edge = EdgePanelController(openSettings: { [weak self] in self?.openSettings() })
+        UsageStore.shared.refresh(force: true)
+        buildStatusItem()
+        if CommandLine.arguments.contains("--settings") { openSettings() }
+    }
+
+    private func buildStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.button?.image = NSImage(systemSymbolName: "gauge.with.dots.needle.50percent",
+                                           accessibilityDescription: "AI Quota Edge")
+        let menu = NSMenu()
+        visibleItem = NSMenuItem(title: "Afficher le panneau", action: #selector(toggleVisible), keyEquivalent: "")
+        visibleItem.target = self
+        menu.addItem(visibleItem)
+        let refresh = NSMenuItem(title: "Actualiser maintenant", action: #selector(refreshNow), keyEquivalent: "r")
+        refresh.target = self
+        menu.addItem(refresh)
+        menu.addItem(.separator())
+        let settings = NSMenuItem(title: "Réglages…", action: #selector(openSettingsAction), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Quitter AI Quota Edge", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.delegate = self
+        statusItem.menu = menu
+    }
+
+    @objc private func toggleVisible() { Prefs.shared.panelVisible.toggle() }
+    @objc private func refreshNow() { UsageStore.shared.refresh(force: true) }
+    @objc private func openSettingsAction() { openSettings() }
+
+    func openSettings() {
+        if settingsWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 640),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                             backing: .buffered, defer: false)
+            w.title = "Réglages d'AI Quota Edge"
+            w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: SettingsView(prefs: .shared, store: .shared))
+            w.setContentSize(NSSize(width: 500, height: 640))
+            w.center()
+            settingsWindow = w
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    func menuWillOpen(_ menu: NSMenu) {
+        visibleItem.state = Prefs.shared.panelVisible ? .on : .off
+    }
+}
+
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    app.delegate = delegate
+    withExtendedLifetime(delegate) { app.run() }
+}

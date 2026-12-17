@@ -1,0 +1,434 @@
+import AppKit
+import SwiftUI
+
+/// Géométrie du panneau, partagée entre le dessin et le test de survol.
+/// Coordonnées locales SwiftUI (origine en haut à gauche). On calcule tout
+/// comme si le panneau était collé au bord droit, puis `mx` miroite pour le bord gauche.
+struct EdgeLayout {
+    let s: CGFloat
+    let n: Int
+    let edge: DockEdge
+
+    var colW: CGFloat { 88 * s }
+    var ringD: CGFloat { 56 * s }
+    var ringStroke: CGFloat { 5 * s }
+    var rowH: CGFloat { 90 * s }
+    var padV: CGFloat { 14 * s }
+    var lip: CGFloat { 56 * s }          // longueur de la lèvre qui longe le bord
+    var lipW: CGFloat { 14 * s }
+    var bubbleW: CGFloat { 246 * s }
+    var bubbleH: CGFloat { 124 * s }
+    var overlap: CGFloat { 34 * s }
+    var gearD: CGFloat { 50 * s }
+    var gearGap: CGFloat { 12 * s }
+    var bleed: CGFloat { 44 * s }        // dessin au-delà du bord de l'écran
+    var goo: CGFloat { 14 * s }
+
+    var colTop: CGFloat { lip + 14 * s }
+    var colH: CGFloat { padV * 2 + CGFloat(max(n, 1)) * rowH }
+    var width: CGFloat { bubbleW - overlap + colW + 24 * s }
+    var height: CGFloat { colTop + colH + gearGap + gearD + 34 * s }
+    var retractDistance: CGFloat { colW - 14 * s }
+
+    func mx(_ x: CGFloat) -> CGFloat { edge == .right ? x : width - x }
+    func mr(_ r: CGRect) -> CGRect {
+        edge == .right ? r : CGRect(x: width - r.maxX, y: r.minY, width: r.width, height: r.height)
+    }
+
+    // Formes, en repère « bord droit » avant miroir.
+    var columnR: CGRect { CGRect(x: width - colW, y: colTop, width: colW + bleed, height: colH) }
+    var lipR: CGRect { CGRect(x: width - lipW, y: colTop - lip, width: lipW + bleed, height: colH + lip * 2) }
+    var gearCenterR: CGPoint { CGPoint(x: width - colW / 2, y: colTop + colH + gearGap + gearD / 2) }
+    func ringCenterR(_ i: Int) -> CGPoint {
+        CGPoint(x: width - colW / 2, y: colTop + padV + rowH * CGFloat(i) + ringD / 2 + 4 * s)
+    }
+    func bubbleR(row: Double, progress: Double) -> CGRect {
+        let cy = colTop + padV + rowH * CGFloat(row) + ringD / 2 + 4 * s
+        let y = min(max(cy - bubbleH / 2, 4 * s), height - bubbleH - 4 * s)
+        let w = bubbleW * CGFloat(progress)
+        let maxX = width - colW + overlap
+        return CGRect(x: maxX - w, y: y, width: w, height: bubbleH)
+    }
+
+    // Formes miroitées, prêtes à dessiner.
+    var column: CGRect { mr(columnR) }
+    var lipRect: CGRect { mr(lipR) }
+    var gearCenter: CGPoint { CGPoint(x: mx(gearCenterR.x), y: gearCenterR.y) }
+    func ringCenter(_ i: Int) -> CGPoint { let p = ringCenterR(i); return CGPoint(x: mx(p.x), y: p.y) }
+    func bubble(row: Double, progress: Double) -> CGRect { mr(bubbleR(row: row, progress: progress)) }
+    var retractSign: CGFloat { edge == .right ? 1 : -1 }
+}
+
+/// État d'interaction du panneau (survol, épinglage, rétraction).
+@MainActor
+final class PanelState: ObservableObject {
+    @Published var hovered: ProviderID?
+    @Published var pinned: ProviderID?
+    @Published var retracted = false
+    @Published var openHover = false
+    /// Glisser vertical en cours : la bulle reste ouverte et suit le panneau.
+    @Published var dragging = false
+    /// Vrai juste après un glisser, pour que le relâchement n'épingle pas l'anneau.
+    var suppressTap = false
+    var shown: ProviderID? { pinned ?? hovered }
+}
+
+let panelInk = Color(.sRGB, red: 0.035, green: 0.035, blue: 0.04)
+let panelInkRaised = Color(.sRGB, red: 0.10, green: 0.10, blue: 0.11)
+let inkSecondary = Color(.sRGB, red: 0.62, green: 0.62, blue: 0.66)
+
+// MARK: - Fond organique
+
+/// Formes noires fusionnées par flou + seuil : les jonctions deviennent des congés concaves,
+/// et la bulle sort de la colonne comme une goutte.
+struct GooBackground: View, Animatable {
+    var layout: EdgeLayout
+    var bubbleRow: Double
+    var bubbleProgress: Double
+
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(bubbleRow, bubbleProgress) }
+        set { bubbleRow = newValue.first; bubbleProgress = newValue.second }
+    }
+
+    var body: some View {
+        let L = layout
+        Canvas { ctx, _ in
+            ctx.translateBy(x: L.edge == .left ? L.bleed : 0, y: 0)
+            ctx.addFilter(.alphaThreshold(min: 0.5, color: panelInk))
+            ctx.addFilter(.blur(radius: L.goo))
+            ctx.drawLayer { l in
+                let fill = GraphicsContext.Shading.color(.black)
+                l.fill(Path(roundedRect: L.column, cornerRadius: 30 * L.s), with: fill)
+                l.fill(Path(roundedRect: L.lipRect, cornerRadius: L.lipW), with: fill)
+                let g = L.gearCenter
+                l.fill(Path(ellipseIn: CGRect(x: g.x - L.gearD / 2, y: g.y - L.gearD / 2, width: L.gearD, height: L.gearD)), with: fill)
+                if bubbleProgress > 0.01 {
+                    let b = L.bubble(row: bubbleRow, progress: bubbleProgress)
+                    l.fill(Path(roundedRect: b, cornerRadius: min(28 * L.s, b.width / 2)), with: fill)
+                }
+            }
+        }
+        .frame(width: L.width + L.bleed, height: L.height)
+        .offset(x: L.edge == .left ? -L.bleed : 0)
+        .shadow(color: .black.opacity(0.45), radius: 18 * L.s, x: -4 * L.s * L.retractSign, y: 10 * L.s)
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Anneau
+
+struct UsageRing: View {
+    let id: ProviderID
+    let percent: Double?
+    let available: Bool
+    let style: AnyShapeStyle
+    let layout: EdgeLayout
+
+    var body: some View {
+        let L = layout
+        ZStack {
+            Circle()
+                .stroke(Color.white.opacity(0.11), lineWidth: L.ringStroke)
+            if let p = percent {
+                Circle()
+                    .trim(from: 0, to: max(0.012, p / 100))
+                    .stroke(style, style: StrokeStyle(lineWidth: L.ringStroke, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.spring(response: 0.7, dampingFraction: 0.85), value: p)
+            }
+            ProviderMark(id: id, lineWidth: 1.7)
+                .frame(width: L.ringD * 0.44, height: L.ringD * 0.44)
+                .opacity(available ? 1 : 0.35)
+        }
+        .frame(width: L.ringD - L.ringStroke, height: L.ringD - L.ringStroke)
+    }
+}
+
+// MARK: - Bulle de détail
+
+struct DetailBubble: View {
+    let id: ProviderID
+    let state: ProviderState
+    let plan: String
+    /// Précision affichée en pied de bulle (groupe de modèles suivi pour Antigravity).
+    let detail: String?
+    let pinned: Bool
+    let color: Color
+    let cost: CostEstimate?
+    let openName: String
+    let s: CGFloat
+    let openHover: Bool
+    let onPin: () -> Void
+    let onOpen: () -> Void
+    let onOpenHover: (Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            switch state {
+            case .loading:
+                HStack(alignment: .top, spacing: 0) {
+                    placeholder("5 h").frame(maxWidth: .infinity, alignment: .leading)
+                    placeholder("7 j").frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.top, 9 * s)
+                Text("Lecture en cours…")
+                    .font(.system(size: 10 * s))
+                    .foregroundStyle(inkSecondary.opacity(0.75))
+                    .padding(.top, 9 * s)
+            case .unavailable(let why):
+                Text(why)
+                    .font(.system(size: 11 * s))
+                    .foregroundStyle(inkSecondary)
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 8 * s)
+            case .ok(let u):
+                HStack(alignment: .top, spacing: 0) {
+                    if let w = u.short { stat(w).frame(maxWidth: .infinity, alignment: .leading) }
+                    if let w = u.long { stat(w).frame(maxWidth: .infinity, alignment: .leading) }
+                }
+                .padding(.top, 9 * s)
+                costLine
+                    .padding(.top, 9 * s)
+                if let m = u.measuredAt {
+                    Text(footer(m))
+                        .font(.system(size: 10 * s))
+                        .foregroundStyle(inkSecondary.opacity(0.75))
+                        .padding(.top, 5 * s)
+                }
+            }
+        }
+        .padding(.horizontal, 15 * s)
+        .padding(.vertical, 12 * s)
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 6 * s) {
+            Button(action: onOpen) {
+                HStack(alignment: .firstTextBaseline, spacing: 5 * s) {
+                    Text(id.name)
+                        .font(.system(size: 13.5 * s, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .underline(openHover, color: color.opacity(0.7))
+                        .fixedSize()
+                        .layoutPriority(1)
+                    if !plan.isEmpty {
+                        Text(plan)
+                            .font(.system(size: 11 * s, weight: .medium))
+                            .foregroundStyle(inkSecondary)
+                            .lineLimit(1)
+                    }
+                    Image(systemName: openHover ? "arrow.up.forward.app.fill" : "arrow.up.forward.app")
+                        .font(.system(size: 11 * s, weight: .semibold))
+                        .foregroundStyle(color)
+                        .fixedSize()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { inside in
+                onOpenHover(inside)
+                if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+            }
+            .onDisappear {
+                // La bulle peut se fermer sous le pointeur : rendre le curseur normal.
+                if openHover { NSCursor.pop(); onOpenHover(false) }
+            }
+            .help("Ouvrir \(openName)")
+            .accessibilityLabel("Ouvrir \(openName)")
+            Spacer(minLength: 4 * s)
+            Button(action: onPin) {
+                Image(systemName: pinned ? "pin.fill" : "pin")
+                    .font(.system(size: 11 * s, weight: .semibold))
+                    .foregroundStyle(pinned ? color : inkSecondary)
+                    .rotationEffect(.degrees(pinned ? 0 : 30))
+                    .frame(width: 20 * s, height: 20 * s)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(pinned ? "Détacher la bulle" : "Garder la bulle ouverte")
+        }
+    }
+
+    private func stat(_ w: QuotaWindow) -> some View {
+        VStack(alignment: .leading, spacing: 1 * s) {
+            Text(Fmt.percent(w.effectivePercent))
+                .font(.system(size: 20 * s, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .tracking(-0.3 * s)
+            Text(caption(w))
+                .font(.system(size: 10 * s, weight: .medium))
+                .foregroundStyle(inkSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+    }
+
+    @ViewBuilder private var costLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5 * s) {
+            if let c = cost, c.unpriced.isEmpty || c.dollars > 0 {
+                Text("≈ \(Fmt.dollars(c.dollars))")
+                    .font(.system(size: 13 * s, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                Text(c.unpriced.isEmpty ? "cette semaine" : "cette semaine, partiel")
+                    .font(.system(size: 10 * s, weight: .medium))
+                    .foregroundStyle(inkSecondary)
+            } else {
+                Text(cost == nil ? costUnavailable : "Coût : tarif inconnu")
+                    .font(.system(size: 10 * s, weight: .medium))
+                    .foregroundStyle(inkSecondary)
+            }
+        }
+        .lineLimit(1)
+        .help(costHelp)
+    }
+
+    private var costUnavailable: String {
+        id.hasCostEstimate ? "Coût en calcul…" : "Coût non disponible"
+    }
+
+    private var costHelp: String {
+        guard let c = cost else {
+            return id.hasCostEstimate
+                ? "Estimation à partir des tokens enregistrés localement."
+                : "\(id.name) ne garde pas de compteur de tokens lisible sur ce Mac : pas d'estimation possible."
+        }
+        var t = "Équivalent API : tokens depuis le \(Fmt.resetMoment(c.since)), au tarif API public. Le forfait ne facture pas ce montant."
+        if !c.unpriced.isEmpty { t += " Non comptés (tarif inconnu) : \(c.unpriced.sorted().joined(separator: ", "))." }
+        return t
+    }
+
+    private func placeholder(_ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 1 * s) {
+            Text("—")
+                .font(.system(size: 20 * s, weight: .semibold))
+                .foregroundStyle(inkSecondary.opacity(0.5))
+            Text(label)
+                .font(.system(size: 10 * s, weight: .medium))
+                .foregroundStyle(inkSecondary)
+        }
+    }
+
+    private func footer(_ m: Date) -> String {
+        if let d = detail { return "\(d) · mesuré \(Fmt.age(of: m))" }
+        return "Mesuré \(Fmt.age(of: m))"
+    }
+
+    private func caption(_ w: QuotaWindow) -> String {
+        guard let r = w.resetsAt else { return w.label }
+        if w.isExpired { return "\(w.label) · remis à zéro" }
+        return "\(w.label) · \(Fmt.countdown(to: r))"
+    }
+}
+
+// MARK: - Panneau complet
+
+struct EdgeView: View {
+    @ObservedObject var prefs: Prefs
+    @ObservedObject var store: UsageStore
+    @ObservedObject var panel: PanelState
+    let openSettings: () -> Void
+
+    var body: some View {
+        let ids = prefs.activeProviders
+        let L = EdgeLayout(s: prefs.scale, n: ids.count, edge: prefs.edge)
+        let shownIndex = panel.shown.flatMap { ids.firstIndex(of: $0) }
+        let progress: Double = (shownIndex != nil && !panel.retracted) ? 1 : 0
+
+        ZStack(alignment: .topLeading) {
+            GooBackground(layout: L, bubbleRow: Double(shownIndex ?? lastRow(ids)), bubbleProgress: progress)
+                .animation(.spring(response: 0.42, dampingFraction: 0.78), value: progress)
+                .animation(.spring(response: 0.38, dampingFraction: 0.86), value: shownIndex)
+
+            // Bulle
+            if let i = shownIndex, let id = panel.shown {
+                let b = L.bubble(row: Double(i), progress: 1)
+                DetailBubble(id: id, state: store.state(id),
+                             plan: store.plan(id),
+                             detail: id == .antigravity ? store.state(id).usage?.plan : nil,
+                             pinned: panel.pinned == id, color: prefs.color(id),
+                             cost: store.costs[id], openName: prefs.openTargetName(id), s: L.s,
+                             openHover: panel.openHover,
+                             onPin: { panel.pinned = panel.pinned == id ? nil : id },
+                             onOpen: { prefs.open(id) },
+                             onOpenHover: { panel.openHover = $0 })
+                    .frame(width: L.bubbleW - L.overlap, height: L.bubbleH, alignment: .topLeading)
+                    .offset(x: L.edge == .right ? b.minX : b.minX + L.overlap, y: b.minY)
+                    .transition(.asymmetric(
+                        insertion: .opacity.animation(.easeOut(duration: 0.22).delay(0.12)),
+                        removal: .opacity.animation(.easeOut(duration: 0.08))))
+                    .id(id)
+            }
+
+            // Anneaux
+            ForEach(Array(ids.enumerated()), id: \.element) { i, id in
+                let c = L.ringCenter(i)
+                let st = store.state(id)
+                let pct = store.ringPercent(id)
+                VStack(spacing: 7 * L.s) {
+                    UsageRing(id: id, percent: pct, available: st.usage != nil,
+                              style: prefs.ringStyle(id, fraction: (pct ?? 0) / 100), layout: L)
+                    Text(label(st, pct))
+                        .font(.system(size: 14 * L.s, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(st.usage != nil ? Color.white : inkSecondary)
+                }
+                .frame(width: L.colW)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard !panel.suppressTap else { return }
+                    panel.pinned = panel.pinned == id ? nil : id
+                }
+                .position(x: c.x, y: c.y + 13 * L.s)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(id.name) : \(label(st, pct)) utilisés")
+                .accessibilityAddTraits(.isButton)
+            }
+
+            // Réglages
+            Button(action: openSettings) {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 19 * L.s, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .frame(width: L.gearD, height: L.gearD)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(GearStyle())
+            .position(L.gearCenter)
+            .help("Réglages")
+
+            // Repères visibles quand le panneau est rentré
+            ForEach(Array(ids.enumerated()), id: \.element) { i, id in
+                Capsule()
+                    .fill(prefs.ringStyle(id, fraction: 1))
+                    .frame(width: 3 * L.s, height: 18 * L.s)
+                    .position(x: L.mx(L.width - L.colW + 7 * L.s), y: L.ringCenter(i).y + 13 * L.s)
+                    .opacity(panel.retracted ? 1 : 0)
+            }
+        }
+        .frame(width: L.width, height: L.height, alignment: .topLeading)
+        .offset(x: panel.retracted ? L.retractDistance * L.retractSign : 0)
+        .animation(.spring(response: 0.45, dampingFraction: 0.86), value: panel.retracted)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func lastRow(_ ids: [ProviderID]) -> Int { max(0, ids.count / 2) }
+
+    private func label(_ st: ProviderState, _ pct: Double?) -> String {
+        switch st {
+        case .loading: return "…"
+        case .unavailable: return "—"
+        case .ok: return pct.map(Fmt.percent) ?? "—"
+        }
+    }
+}
+
+private struct GearStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Circle().fill(Color.white.opacity(configuration.isPressed ? 0.12 : 0)))
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}

@@ -1,0 +1,290 @@
+import AppKit
+import SwiftUI
+import Combine
+
+/// Panneau sans bordure, collé au bord de l'écran, qui ne prend jamais le focus.
+final class EdgeNSPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+private final class FirstMouseHostingView<V: View>: NSHostingView<V> {
+    /// Curseur imposé par le contrôleur (main ouverte ou fermée). AppKit et SwiftUI
+    /// remettent la flèche en traitant chaque événement souris : on le réapplique après eux.
+    var forcedCursor: NSCursor?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseMoved(with event: NSEvent) { super.mouseMoved(with: event); forcedCursor?.set() }
+    override func mouseDown(with event: NSEvent) { super.mouseDown(with: event); forcedCursor?.set() }
+    override func mouseDragged(with event: NSEvent) { super.mouseDragged(with: event); forcedCursor?.set() }
+    override func mouseUp(with event: NSEvent) { super.mouseUp(with: event); forcedCursor?.set() }
+    override func cursorUpdate(with event: NSEvent) {
+        if let c = forcedCursor { c.set() } else { super.cursorUpdate(with: event) }
+    }
+}
+
+@MainActor
+final class EdgePanelController {
+    let panel: EdgeNSPanel
+    let state = PanelState()
+    private let prefs = Prefs.shared
+    private let store = UsageStore.shared
+    private var host: FirstMouseHostingView<EdgeView>!
+    private var monitors: [Any] = []
+    private var bag = Set<AnyCancellable>()
+    private var leaveWork: DispatchWorkItem?
+    private var retractWork: DispatchWorkItem?
+    /// Glisser vertical : point écran et haut du panneau au moment du clic.
+    private var dragStart: (mouseY: CGFloat, panelTop: CGFloat)?
+    /// Vrai quand AIQuotaEdge a mis une main (ouverte ou fermée) comme curseur.
+    private var handCursor = false
+
+    /// AIQuotaEdge n'est jamais l'app active : sans ce réglage de la session WindowServer,
+    /// le système remet la flèche dès que la souris bouge. API privée (CoreGraphics),
+    /// cherchée à l'exécution : si elle manque, on garde simplement la flèche.
+    private static func allowCursorInBackground() {
+        typealias DefConn = @convention(c) () -> Int32
+        typealias SetProp = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+        let h = dlopen(nil, RTLD_NOW)
+        guard let c = dlsym(h, "_CGSDefaultConnection"), let p = dlsym(h, "CGSSetConnectionProperty") else { return }
+        let conn = unsafeBitCast(c, to: DefConn.self)()
+        _ = unsafeBitCast(p, to: SetProp.self)(conn, conn, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
+    }
+
+    init(openSettings: @escaping () -> Void) {
+        Self.allowCursorInBackground()
+        panel = EdgeNSPanel(contentRect: NSRect(x: 0, y: 0, width: 300, height: 400),
+                            styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = .floating
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.isMovable = false
+        panel.ignoresMouseEvents = true
+        panel.acceptsMouseMovedEvents = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+
+        let root = EdgeView(prefs: prefs, store: store, panel: state, openSettings: openSettings)
+        host = FirstMouseHostingView(rootView: root)
+        host.sizingOptions = []
+        panel.contentView = host
+
+        // Repositionne à chaque réglage qui change la géométrie.
+        Publishers.MergeMany(
+            prefs.$edge.map { _ in () }.eraseToAnyPublisher(),
+            prefs.$verticalPosition.map { _ in () }.eraseToAnyPublisher(),
+            prefs.$scale.map { _ in () }.eraseToAnyPublisher(),
+            prefs.$screenIndex.map { _ in () }.eraseToAnyPublisher(),
+            prefs.$enabled.map { _ in () }.eraseToAnyPublisher()
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] in self?.place() }
+        .store(in: &bag)
+
+        prefs.$panelVisible.receive(on: RunLoop.main).sink { [weak self] v in
+            guard let self else { return }
+            if v { self.panel.orderFrontRegardless() } else { self.panel.orderOut(nil) }
+        }.store(in: &bag)
+
+        prefs.$autoRetract.receive(on: RunLoop.main).sink { [weak self] on in
+            self?.state.retracted = on
+        }.store(in: &bag)
+
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.place() }
+        }
+
+        let handler: (NSEvent) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.track() }
+        }
+        if let g = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: handler) {
+            monitors.append(g)
+        }
+        if let l = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: { e in handler(e); return e }) {
+            monitors.append(l)
+        }
+        if let d = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp], handler: { [weak self] e in
+            let type = e.type, window = e.windowNumber
+            let pass = MainActor.assumeIsolated { self?.handleDrag(type, window: window) ?? true }
+            return pass ? e : nil
+        }) {
+            monitors.append(d)
+        }
+        place()
+    }
+
+    var layout: EdgeLayout {
+        EdgeLayout(s: prefs.scale, n: prefs.activeProviders.count, edge: prefs.edge)
+    }
+
+    var screen: NSScreen {
+        let all = NSScreen.screens
+        return all.indices.contains(prefs.screenIndex) ? all[prefs.screenIndex] : (NSScreen.main ?? all[0])
+    }
+
+    func place() {
+        let L = layout
+        let vf = screen.visibleFrame
+        let full = screen.frame
+        let h = min(L.height, vf.height)
+        let free = vf.height - h
+        // verticalPosition 0 = haut, 1 = bas
+        let y = vf.maxY - h - free * prefs.verticalPosition
+        let x = prefs.edge == .right ? full.maxX - L.width : full.minX
+        panel.setFrame(NSRect(x: x, y: y, width: L.width, height: h), display: true)
+        if prefs.panelVisible { panel.orderFrontRegardless() }
+    }
+
+    // MARK: Glisser vertical
+
+    /// Seuil avant de déplacer : en dessous, le clic reste un clic (épingler l'anneau).
+    private var dragThreshold: CGFloat { 4 }
+
+    /// Renvoie faux pour avaler l'événement (le glisser ne doit pas atteindre SwiftUI).
+    private func handleDrag(_ type: NSEvent.EventType, window: Int) -> Bool {
+        guard window == panel.windowNumber else { return true }
+        let m = NSEvent.mouseLocation
+        switch type {
+        case .leftMouseDown:
+            dragStart = isDragHandle(localMouse()) ? (m.y, panel.frame.maxY) : nil
+            if dragStart != nil { setHand(.closedHand) }
+            return true
+        case .leftMouseDragged:
+            guard let start = dragStart else { return true }
+            // Remis à chaque mouvement : l'app au premier plan peut réimposer sa flèche.
+            setHand(.closedHand)
+            let dy = m.y - start.mouseY
+            if !state.dragging {
+                guard abs(dy) >= dragThreshold else { return true }
+                state.dragging = true
+                state.hovered = nil
+            }
+            let vf = screen.visibleFrame
+            let h = panel.frame.height
+            let free = vf.height - h
+            guard free > 0 else { return false }
+            let top = min(max(start.panelTop + dy, vf.minY + h), vf.maxY)
+            prefs.verticalPosition = Double((vf.maxY - top) / free)
+            return false
+        case .leftMouseUp:
+            let grabbed = dragStart != nil
+            dragStart = nil
+            if grabbed { setHand(isDragHandle(localMouse()) ? .openHand : nil) }
+            guard state.dragging else { return true }
+            state.dragging = false
+            // Le relâchement passe encore par SwiftUI : on neutralise le tap qui suit.
+            state.suppressTap = true
+            DispatchQueue.main.async { [weak self] in self?.state.suppressTap = false }
+            return true
+        default:
+            return true
+        }
+    }
+
+    /// nil rend la flèche, seulement si c'est AIQuotaEdge qui avait mis la main.
+    private func setHand(_ cursor: NSCursor?) {
+        if let cursor {
+            host.forcedCursor = cursor
+            cursor.set()
+            // Filet : après le traitement de l'événement en cours.
+            DispatchQueue.main.async { [weak self] in
+                if self?.host.forcedCursor === cursor { cursor.set() }
+            }
+            handCursor = true
+        } else if handCursor {
+            host.forcedCursor = nil
+            NSCursor.arrow.set()
+            handCursor = false
+        }
+    }
+
+    /// Zone de prise : tout le noir de la colonne (anneaux compris) et la lèvre de bord,
+    /// hors bouton réglages et bulle.
+    private func isDragHandle(_ p: CGPoint) -> Bool {
+        let L = layout
+        if state.retracted { return false }
+        let g = L.gearCenter
+        if hypot(p.x - g.x, p.y - g.y) < L.gearD / 2 + 4 * L.s { return false }
+        let edgeX = prefs.edge == .right ? L.width : 0
+        let distEdge = abs(p.x - edgeX)
+        let inCol = L.column.contains(p) && distEdge <= L.colW
+        let inLip = L.lipRect.contains(p) && distEdge < L.lipW + 6 * L.s
+        return inCol || inLip
+    }
+
+    // MARK: Survol
+
+    /// Point souris en coordonnées locales SwiftUI (haut-gauche).
+    private func localMouse() -> CGPoint {
+        let m = NSEvent.mouseLocation
+        let f = panel.frame
+        return CGPoint(x: m.x - f.minX, y: f.maxY - m.y)
+    }
+
+    private func track() {
+        guard panel.isVisible, !state.dragging else { return }
+        let L = layout
+        let p = localMouse()
+        let pad = 6 * L.s
+        let ids = prefs.activeProviders
+
+        let edgeX = prefs.edge == .right ? L.width : 0
+        let distEdge = abs(p.x - edgeX)
+
+        var inside = false
+        var row: Int?
+
+        if state.retracted {
+            let lip = L.lipRect
+            inside = distEdge < 18 * L.s && p.y > lip.minY && p.y < lip.maxY
+        } else {
+            let col = L.column.insetBy(dx: -pad, dy: -pad)
+            let g = L.gearCenter
+            let inGear = hypot(p.x - g.x, p.y - g.y) < L.gearD / 2 + pad
+            var inBubble = false
+            if let shown = state.shown, let i = ids.firstIndex(of: shown) {
+                inBubble = L.bubble(row: Double(i), progress: 1).insetBy(dx: -pad, dy: -pad).contains(p)
+            }
+            let inCol = col.contains(p) && distEdge <= L.colW + pad
+            inside = inCol || inGear || inBubble || (L.lipRect.contains(p) && distEdge < L.lipW + pad)
+            if inCol && !inGear {
+                for i in ids.indices {
+                    let c = L.ringCenter(i)
+                    if abs(p.y - (c.y + 13 * L.s)) < L.rowH / 2 { row = i }
+                }
+            }
+        }
+
+        panel.ignoresMouseEvents = !inside
+        // Main ouverte sur la zone de prise ; le bouton d'ouverture de la bulle garde sa main pointée.
+        if !state.openHover {
+            setHand(inside && isDragHandle(p) ? .openHand : nil)
+        }
+
+        if inside {
+            leaveWork?.cancel(); leaveWork = nil
+            retractWork?.cancel(); retractWork = nil
+            if state.retracted { state.retracted = false }
+            if let r = row, ids.indices.contains(r), state.hovered != ids[r] {
+                state.hovered = ids[r]
+            }
+        } else if leaveWork == nil && (state.hovered != nil || (prefs.autoRetract && !state.retracted)) {
+            let w = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.state.hovered = nil
+                self.leaveWork = nil
+                if self.prefs.autoRetract && self.state.pinned == nil {
+                    let r = DispatchWorkItem { [weak self] in self?.state.retracted = true }
+                    self.retractWork = r
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: r)
+                }
+            }
+            leaveWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: w)
+        }
+    }
+}
