@@ -17,6 +17,10 @@ struct SessionList: View {
     var pinned = false
     var onToggleHost: (SessionHost) -> Void = { _ in }
     var onUnpin: () -> Void = {}
+    var pinnedIDs: Set<String> = []
+    var expanded = false
+    var onPin: (AgentSession) -> Void = { _ in }
+    var onToggleExpanded: () -> Void = {}
     let maxRows: Int
     let hideNames: Bool
     let s: CGFloat
@@ -27,15 +31,24 @@ struct SessionList: View {
     var highlightRow: String? = nil
     let onRowHover: (String?) -> Void
 
-    /// Lignes montrées, et nombre de sessions cachées faute de place.
-    static func layout(_ all: [AgentSession], maxRows: Int) -> (rows: [AgentSession], hidden: Int) {
-        if all.count <= maxRows { return (all, 0) }
-        let shown = Array(all.prefix(max(maxRows - 1, 1)))
-        return (shown, all.count - shown.count)
+    /// Plafond de la liste dépliée.
+    static let expandedCap = 20
+
+    /// Ordre (épinglées d'abord) et découpe. Repliée : ce qui tient, puis « + N autres ».
+    /// Dépliée : jusqu'à 20 sessions qui défilent, puis « Réduire ». `visibleRows` compte le pied.
+    static func layout(_ list: [AgentSession], maxRows: Int, pinned: Set<String>, expanded: Bool)
+        -> (rows: [AgentSession], hidden: Int, footer: Bool, scroll: Bool, visibleRows: Int) {
+        let ordered = list.filter { pinned.contains($0.id) } + list.filter { !pinned.contains($0.id) }
+        if ordered.count <= maxRows { return (ordered, 0, false, false, max(ordered.count, 1)) }
+        let fit = max(maxRows - 1, 1)
+        if !expanded { return (Array(ordered.prefix(fit)), ordered.count - fit, true, false, fit + 1) }
+        let rows = Array(ordered.prefix(expandedCap))
+        return (rows, ordered.count - fit, true, rows.count > fit, fit + 1)
     }
 
     var body: some View {
-        let (rows, hidden) = Self.layout(sessions, maxRows: maxRows)
+        let lay = Self.layout(sessions, maxRows: maxRows, pinned: pinnedIDs, expanded: expanded)
+        let rows = lay.rows
         VStack(alignment: .leading, spacing: 0) {
             header
                 .frame(height: 26 * s, alignment: .topLeading)
@@ -47,22 +60,49 @@ struct SessionList: View {
                     .foregroundStyle(inkSecondary)
                     .frame(height: 38 * s, alignment: .leading)
             }
-            // Un seul surlignage pour toutes les lignes : posé sur leur pile, pas sur chaque ligne.
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(rows) { x in row(x).frame(height: 38 * s) }
+            if lay.scroll {
+                ScrollView(.vertical) { stack(rows) }
+                    .frame(height: CGFloat(lay.visibleRows - 1) * 38 * s)
+                    .transition(.opacity)
+            } else {
+                stack(rows)
             }
-            .background(alignment: .topLeading) { highlight(rows) }
-            if hidden > 0 {
-                Text("+ \(hidden) autre\(hidden > 1 ? "s" : "") session\(hidden > 1 ? "s" : "") plus ancienne\(hidden > 1 ? "s" : "")")
-                    .font(.system(size: 10.5 * s, weight: .medium))
-                    .foregroundStyle(inkSecondary)
-                    .frame(height: 38 * s, alignment: .leading)
-                    .padding(.leading, 17 * s)
-            }
+            if lay.footer { footer(lay.hidden) }
         }
         .padding(.leading, 20 * s)
         .padding(.trailing, 14 * s)
         .padding(.vertical, 16 * s)
+    }
+
+    /// Un seul surlignage pour toutes les lignes : posé sur leur pile, pas sur chaque ligne.
+    private func stack(_ rows: [AgentSession]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(rows) { x in row(x).frame(height: 38 * s) }
+        }
+        .background(alignment: .topLeading) { highlight(rows) }
+    }
+
+    /// Pied d'accordéon : « + N autres » déplie la liste, « Réduire » la replie.
+    private func footer(_ hidden: Int) -> some View {
+        Button(action: onToggleExpanded) {
+            HStack(spacing: 5 * s) {
+                Text(expanded ? "Réduire"
+                     : "+ \(hidden) autre\(hidden > 1 ? "s" : "") session\(hidden > 1 ? "s" : "") plus ancienne\(hidden > 1 ? "s" : "")")
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9 * s, weight: .bold))
+                    .rotationEffect(.degrees(expanded ? 180 : 0))
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 10.5 * s, weight: .medium))
+            .foregroundStyle(inkSecondary)
+            .frame(height: 38 * s)
+            .padding(.leading, 36 * s)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPress())
+        .onHover { if $0 { NSCursor.pointingHand.push() } else { NSCursor.pop() } }
+        .animation(Motion.spring(0.32, 0.86), value: expanded)
+        .help(expanded ? "Replier la liste" : "Afficher jusqu'à \(Self.expandedCap) sessions")
     }
 
     private var header: some View {
@@ -123,22 +163,41 @@ struct SessionList: View {
         }
         .contentShape(Rectangle())
 
-        if x.canOpen {
-            Button { onOpen(x) } label: { content }
-                .buttonStyle(RowPress())
-                .onHover { inside in
-                    if inside { onRowHover(x.id) } else if hoveredRow == x.id { onRowHover(nil) }
-                    if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
-                }
-                .onDisappear { if hoveredRow == x.id { NSCursor.pop(); onRowHover(nil) } }
-                .help("Ouvrir dans \(x.host.label)")
-                .accessibilityLabel("\(x.name), \(phaseText(x)), \(x.tool.name)")
-                .accessibilityHint("Ouvre la session")
-        } else {
-            content
-                .help("Ouverte dans \(x.host.label) : pas de lien direct vers cette session.")
-                .accessibilityElement(children: .combine)
+        let isPinned = pinnedIDs.contains(x.id)
+        HStack(spacing: 0) {
+            if x.canOpen {
+                Button { onOpen(x) } label: { content }
+                    .buttonStyle(RowPress())
+                    .onHover { if $0 { NSCursor.pointingHand.push() } else { NSCursor.pop() } }
+                    .help("Ouvrir dans \(x.host.label)")
+                    .accessibilityLabel("\(x.name), \(phaseText(x)), \(x.tool.name)")
+                    .accessibilityHint("Ouvre la session")
+            } else {
+                content
+                    .help("Ouverte dans \(x.host.label) : pas de lien direct vers cette session.")
+                    .accessibilityElement(children: .combine)
+            }
+            // Zone d'épingle, à part du clic d'ouverture : visible au survol, ou toujours si épinglée.
+            Button { onPin(x) } label: {
+                Image(systemName: isPinned ? "pin.fill" : "pin")
+                    .font(.system(size: 10 * s, weight: .semibold))
+                    .foregroundStyle(isPinned ? inkSecondary : Color.white.opacity(0.6))
+                    .frame(width: 24 * s, height: 38 * s)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(RowPress())
+            .opacity(isPinned || hoveredRow == x.id ? 1 : 0)
+            .animation(Motion.hover, value: hoveredRow == x.id)
+            .onHover { if $0 { NSCursor.pointingHand.push() } else { NSCursor.pop() } }
+            .help(isPinned ? "Désépingler" : "Épingler en tête de liste")
+            .accessibilityLabel(isPinned ? "Désépingler \(x.name)" : "Épingler \(x.name)")
         }
+        .contentShape(Rectangle())
+        .onHover { inside in
+            if inside { onRowHover(x.id) } else if hoveredRow == x.id { onRowHover(nil) }
+        }
+        // La ligne peut disparaître sous le pointeur (liste fermée) : rendre le curseur posé par ses boutons.
+        .onDisappear { if hoveredRow == x.id { NSCursor.pop(); onRowHover(nil) } }
     }
 
     /// Un seul surlignage qui glisse d'une ligne à l'autre, comme dans un menu macOS.

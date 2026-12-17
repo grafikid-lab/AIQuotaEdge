@@ -38,8 +38,9 @@ struct AgentSession: Identifiable, Equatable, Sendable {
 enum SessionScanner {
     /// Un tour fini depuis moins longtemps que ça compte comme « t'attend ».
     static let waitingWindow: TimeInterval = 2 * 3600
-    /// Une session sans activité depuis plus longtemps que ça n'est plus listée.
-    static let listWindow: TimeInterval = 12 * 3600
+    /// Lecture : fils sans activité depuis plus longtemps que ça ignorés (le plus long choix du
+    /// réglage). La fenêtre choisie par l'utilisateur s'applique ensuite dans SessionStore.
+    static let listWindow: TimeInterval = 72 * 3600
 
     /// Contexte d'un passage : processus, règles et herdr lus une seule fois.
     struct Context {
@@ -186,7 +187,7 @@ enum SessionScanner {
         let since = Int(now.addingTimeInterval(-listWindow).timeIntervalSince1970)
         let sql = """
             select id, rollout_path, cwd, coalesce(nullif(name,''), title), source, coalesce(originator,''), updated_at
-            from threads where archived = 0 and updated_at > \(since) order by updated_at desc limit 30
+            from threads where archived = 0 and updated_at > \(since) order by updated_at desc limit 60
             """
         // Codex interactifs en cours (ils ont un terminal), par dossier : leur logiciel hôte se lit
         // dans leurs parents. Les services de fond (app-server, exec-server) n'en ont pas.
@@ -411,8 +412,15 @@ final class SessionStore: ObservableObject {
     @Published private(set) var all: [AgentSession] = []
     /// Sessions montrées : sans les logiciels masqués par le filtre ou les réglages.
     var sessions: [AgentSession] {
-        let hidden = Prefs.shared.hiddenHosts
-        return hidden.isEmpty ? all : all.filter { !hidden.contains($0.host.id) }
+        let p = Prefs.shared
+        let hidden = p.hiddenHosts
+        let oldest = Date().addingTimeInterval(-Double(p.sessionWindowHours) * 3600)
+        return all.filter { x in
+            if hidden.contains(x.host.id) { return false }
+            // En travail ou en attente : toujours ; épinglée : toujours ; inactive : selon les réglages.
+            if x.phase != .idle || p.pinnedSessions.contains(x.id) { return true }
+            return !p.sessionsActiveOnly && x.since >= oldest
+        }
     }
     /// Sessions « t'attend » déjà ouvertes depuis la liste : elles passent en inactives.
     @Published private var seen: Set<String> = []

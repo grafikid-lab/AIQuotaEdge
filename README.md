@@ -74,7 +74,7 @@ Un anneau en tête de colonne, découpé en une part par session ouverte, compte
 | Antigravity (éditeur) | l'app |
 | Autre app (Ghostty, Warp…) | l'app |
 
-Ouvrir une session qui t'attend la fait passer en inactive. Un clic sur l'anneau des sessions épingle la liste ouverte. En tête de liste, une pastille par logiciel filtre les sessions (même choix que dans les réglages). Réglages, section « Afficher les sessions de » : une case par logiciel (Codex, Claude Code et Antigravity d'office, les autres dès leur première session) masque ses sessions ; « Règles personnelles » ouvre `~/Library/Application Support/AIQuotaEdge/hosts.json`, où chacun nomme un logiciel non reconnu et dit comment l'ouvrir :
+Ouvrir une session qui t'attend la fait passer en inactive. Un clic sur l'anneau des sessions épingle la liste ouverte. Une punaise garde une session en tête ; « + N autres » déplie la liste (20 au plus, avec défilement). Réglages : seulement les sessions en travail et en attente, et durée pendant laquelle une session inactive reste listée (2 h à 3 jours). En tête de liste, une pastille par logiciel filtre les sessions (même choix que dans les réglages). Réglages, section « Afficher les sessions de » : une case par logiciel (Codex, Claude Code et Antigravity d'office, les autres dès leur première session) masque ses sessions ; « Règles personnelles » ouvre `~/Library/Application Support/AIQuotaEdge/hosts.json`, où chacun nomme un logiciel non reconnu et dit comment l'ouvrir :
 
 ```json
 { "hosts": [

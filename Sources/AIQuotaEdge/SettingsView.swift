@@ -63,7 +63,7 @@ struct SettingsView: View {
                 Toggle(isOn: $prefs.showSessions) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Afficher les sessions ouvertes")
-                        Text("L'anneau en tête de colonne compte les sessions qui t'attendent ; survolé, il ouvre la liste, et un clic ouvre la session dans son logiciel. Lu en local, sans rien envoyer.")
+                        Text("L'anneau en tête de colonne compte les sessions qui t'attendent ; survolé, il ouvre la liste, cliqué, il l'épingle ouverte. Un clic sur une session l'ouvre dans son logiciel. Lu en local, sans rien envoyer.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -77,6 +77,29 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(!prefs.showSessions)
+                Toggle(isOn: $prefs.sessionsActiveOnly) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Seulement en travail et en attente")
+                        Text("Cache les sessions inactives, sauf celles épinglées dans la liste.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(!prefs.showSessions)
+                Picker(selection: $prefs.sessionWindowHours) {
+                    Text("2 h").tag(2)
+                    Text("12 h").tag(12)
+                    Text("24 h").tag(24)
+                    Text("3 jours").tag(72)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Garder les inactives depuis moins de")
+                        Text("Au-delà, une session inactive quitte la liste. Celles en travail, en attente ou épinglées restent.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(!prefs.showSessions || prefs.sessionsActiveOnly)
             }
 
             if prefs.showSessions {

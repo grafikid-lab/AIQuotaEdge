@@ -34,7 +34,7 @@ struct EdgeLayout {
     var gearD: CGFloat { 30 * s }
 
     // Sessions
-    var listW: CGFloat { 312 * s }
+    var listW: CGFloat { 326 * s }
     var listRowH: CGFloat { 38 * s }
     /// Titre puis filtre par logiciel.
     var listHeaderH: CGFloat { 26 * s + 34 * s }
@@ -108,6 +108,8 @@ final class PanelState: ObservableObject {
     /// Dernière ligne survolée : le surlignage s'efface sur place au lieu de remonter en haut.
     @Published var lastSessionRow: String?
     @Published var gearHovered = false
+    /// « + N autres » déplié : la liste défile, jusqu'à 20 sessions.
+    @Published var sessionsExpanded = false
     /// Liste des sessions épinglée (clic sur l'anneau des sessions) : reste ouverte, panneau compris.
     @Published var sessionsPinned = UserDefaults.standard.bool(forKey: "sessionsPinned") {
         didSet { UserDefaults.standard.set(sessionsPinned, forKey: "sessionsPinned") }
@@ -424,8 +426,8 @@ struct EdgeView: View {
         let progress: Double = (shownIndex != nil && !panel.retracted) ? 1 : 0
         // Liste épinglée : elle reste ouverte, la bulle d'un anneau survolé passe par-dessus.
         let listOpen = L.sessions && (panel.sessionsHovered || panel.sessionsPinned) && !panel.retracted
-        let listLayout = SessionList.layout(sessions.sessions, maxRows: L.maxListRows)
-        let listRows = max(listLayout.rows.count + (listLayout.hidden > 0 ? 1 : 0), 1)
+        let listRows = SessionList.layout(sessions.sessions, maxRows: L.maxListRows, pinned: prefs.pinnedSessions,
+                                          expanded: panel.sessionsExpanded).visibleRows
 
         ZStack(alignment: .topLeading) {
             GooBackground(layout: L, bubbleRow: Double(shownIndex ?? lastRow(ids)), bubbleProgress: progress,
@@ -440,7 +442,10 @@ struct EdgeView: View {
                 SessionList(sessions: sessions.sessions, all: sessions.all, hidden: prefs.hiddenHosts,
                             pinned: panel.sessionsPinned,
                             onToggleHost: { prefs.setHost($0.id, visible: prefs.hiddenHosts.contains($0.id)) },
-                            onUnpin: { panel.sessionsPinned = false; panel.sessionsHovered = false },
+                            onUnpin: { panel.sessionsPinned = false; panel.sessionsHovered = false; panel.sessionsExpanded = false },
+                            pinnedIDs: prefs.pinnedSessions, expanded: panel.sessionsExpanded,
+                            onPin: { prefs.togglePin($0.id) },
+                            onToggleExpanded: { panel.sessionsExpanded.toggle() },
                             maxRows: L.maxListRows, hideNames: prefs.hideSessionNames,
                             s: L.s, onOpen: { sessions.open($0) }, hoveredRow: panel.hoveredSessionRow,
                             highlightRow: panel.lastSessionRow,

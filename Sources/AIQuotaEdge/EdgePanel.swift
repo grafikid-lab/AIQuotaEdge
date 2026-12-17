@@ -128,8 +128,8 @@ final class EdgePanelController {
 
     /// Lignes de la liste des sessions, comme EdgeView les calcule.
     private var listRows: Int {
-        let l = SessionList.layout(SessionStore.shared.sessions, maxRows: layout.maxListRows)
-        return max(l.rows.count + (l.hidden > 0 ? 1 : 0), 1)
+        SessionList.layout(SessionStore.shared.sessions, maxRows: layout.maxListRows,
+                           pinned: prefs.pinnedSessions, expanded: state.sessionsExpanded).visibleRows
     }
 
     var screen: NSScreen {
@@ -324,6 +324,7 @@ final class EdgePanelController {
                 guard let self else { return }
                 self.state.hovered = nil
                 self.state.sessionsHovered = false
+                if !self.state.sessionsPinned { self.state.sessionsExpanded = false }
                 self.leaveWork = nil
                 // Liste épinglée : le panneau reste sorti.
                 if self.prefs.autoRetract && !self.state.sessionsPinned {

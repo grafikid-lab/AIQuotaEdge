@@ -27,6 +27,7 @@ enum Snapshot {
             ("panel-sessions", nil, false, .right),
             ("panel-left-sessions", nil, false, .left),
             ("panel-pinned-claude", .claude, false, .right),
+            ("panel-expanded-sessions", nil, false, .right),
         ]
         let savedPin = UserDefaults.standard.object(forKey: "sessionsPinned")
         defer { UserDefaults.standard.set(savedPin, forKey: "sessionsPinned") }
@@ -38,6 +39,10 @@ enum Snapshot {
             st.retracted = retracted
             st.sessionsHovered = name.hasSuffix("sessions")
             if name.contains("pinned") { st.sessionsPinned = true }
+            if name.contains("expanded") {
+                st.sessionsExpanded = true
+                if let r = SessionStore.shared.sessions.dropFirst(1).first { st.hoveredSessionRow = r.id; st.lastSessionRow = r.id }
+            }
             let L = EdgeLayout(s: prefs.scale, n: prefs.activeProviders.count, edge: edge, sessions: prefs.showSessions)
             // Fond clair et découpe à la taille de la fenêtre : montre si l'ombre est coupée.
             let light = ProcessInfo.processInfo.environment["AIQUOTAEDGE_SNAPSHOT_LIGHT"] != nil

@@ -29,8 +29,14 @@ final class Prefs: ObservableObject {
     @Published var showSessions: Bool { didSet { d.set(showSessions, forKey: "showSessions") } }
     /// Liste des sessions sans noms ni dossiers (partage d'écran).
     @Published var hideSessionNames: Bool { didSet { d.set(hideSessionNames, forKey: "hideSessionNames") } }
+    /// Ne lister que les sessions en travail ou en attente (et les épinglées).
+    @Published var sessionsActiveOnly: Bool { didSet { d.set(sessionsActiveOnly, forKey: "sessionsActiveOnly") } }
+    /// Sessions inactives gardées si leur dernière activité date de moins de N heures.
+    @Published var sessionWindowHours: Int { didSet { d.set(sessionWindowHours, forKey: "sessionWindowHours") } }
     /// Logiciels dont les sessions ne sont pas listées (identifiants de `SessionHost`).
     @Published var hiddenHosts: Set<String> { didSet { d.set(Array(hiddenHosts), forKey: "hiddenHosts") } }
+    /// Sessions épinglées en tête de liste (identifiants de session).
+    @Published var pinnedSessions: Set<String> { didSet { d.set(Array(pinnedSessions), forKey: "pinnedSessions") } }
     /// Logiciels déjà vus, par identifiant : ce sont eux que les réglages proposent de masquer.
     @Published private(set) var knownHosts: [String: String] { didSet { d.set(knownHosts, forKey: "knownHosts") } }
 
@@ -47,7 +53,10 @@ final class Prefs: ObservableObject {
         antigravityGradient = d.object(forKey: "antigravityGradient") as? Bool ?? true
         showSessions = d.object(forKey: "showSessions") as? Bool ?? true
         hideSessionNames = d.object(forKey: "hideSessionNames") as? Bool ?? false
+        sessionsActiveOnly = d.object(forKey: "sessionsActiveOnly") as? Bool ?? false
+        sessionWindowHours = d.object(forKey: "sessionWindowHours") as? Int ?? 12
         hiddenHosts = Set(d.stringArray(forKey: "hiddenHosts") ?? [])
+        pinnedSessions = Set(d.stringArray(forKey: "pinnedSessions") ?? [])
         // Anciennes entrées de la 1.5 : l'app elle-même et l'ancien « terminal » non reconnu.
         let hosts = (d.dictionary(forKey: "knownHosts") as? [String: String] ?? [:])
             .filter { k, _ in k != "terminal" && k != "self" && k != Bundle.main.bundleIdentifier
@@ -73,6 +82,13 @@ final class Prefs: ObservableObject {
         var k = knownHosts
         for h in hosts where k[h.id] != h.label { k[h.id] = h.label }
         if k != knownHosts { knownHosts = k }
+    }
+
+    func togglePin(_ session: String) {
+        if pinnedSessions.contains(session) { pinnedSessions.remove(session); return }
+        // Borne : les épingles de sessions disparues ne s'accumulent pas sans fin.
+        if pinnedSessions.count >= 40, let any = pinnedSessions.first { pinnedSessions.remove(any) }
+        pinnedSessions.insert(session)
     }
 
     func setHost(_ id: String, visible: Bool) {
