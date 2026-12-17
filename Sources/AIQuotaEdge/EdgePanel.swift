@@ -228,6 +228,8 @@ final class EdgePanelController {
     /// Main pointée sur un anneau (clic = ouvrir l'app), main ouverte sur le reste du noir (glisser).
     private func hoverCursor(_ p: CGPoint) -> NSCursor? {
         if isOverRing(p) { return .pointingHand }
+        let L = layout
+        if L.sessions, !state.retracted, hypot(p.x - L.sessCenter.x, p.y - L.sessCenter.y) < L.sessHitR { return .pointingHand }
         return isDragHandle(p) ? .openHand : nil
     }
 
@@ -283,8 +285,12 @@ final class EdgePanelController {
             if L.sessions {
                 let c = L.sessCenter
                 overBadge = hypot(p.x - c.x, p.y - c.y) < L.sessHitR + pad
-                if state.sessionsHovered {
+                if (state.sessionsHovered || state.sessionsPinned) && state.hovered == nil {
                     inList = L.list(rows: listRows, progress: 1).insetBy(dx: -pad, dy: -pad).contains(p)
+                } else if state.sessionsPinned {
+                    // Bulle ouverte sur une liste épinglée : la liste reprend dès qu'on quitte l'anneau.
+                    let inBubbleNow = inBubble
+                    if !inBubbleNow, L.list(rows: listRows, progress: 1).contains(p), !col.contains(p) { state.hovered = nil }
                 }
             }
             inside = inCol || inGear || inBubble || overBadge || inList || (L.lipRect.contains(p) && distEdge < L.lipW + pad)
@@ -315,13 +321,14 @@ final class EdgePanelController {
                 state.hovered = nil
                 SessionStore.shared.refresh()
             }
-        } else if leaveWork == nil && (state.hovered != nil || state.sessionsHovered || (prefs.autoRetract && !state.retracted)) {
+        } else if leaveWork == nil && (state.hovered != nil || state.sessionsHovered || (prefs.autoRetract && !state.retracted && !state.sessionsPinned)) {
             let w = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.state.hovered = nil
                 self.state.sessionsHovered = false
                 self.leaveWork = nil
-                if self.prefs.autoRetract {
+                // Liste épinglée : le panneau reste sorti.
+                if self.prefs.autoRetract && !self.state.sessionsPinned {
                     let r = DispatchWorkItem { [weak self] in self?.state.retracted = true }
                     self.retractWork = r
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: r)

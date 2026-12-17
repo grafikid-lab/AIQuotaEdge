@@ -406,7 +406,13 @@ enum SessionScanner {
 @MainActor
 final class SessionStore: ObservableObject {
     static let shared = SessionStore()
-    @Published private(set) var sessions: [AgentSession] = []
+    /// Toutes les sessions trouvées, logiciels masqués compris (pour le filtre).
+    @Published private(set) var all: [AgentSession] = []
+    /// Sessions montrées : sans les logiciels masqués par le filtre ou les réglages.
+    var sessions: [AgentSession] {
+        let hidden = Prefs.shared.hiddenHosts
+        return hidden.isEmpty ? all : all.filter { !hidden.contains($0.host.id) }
+    }
     /// Sessions « t'attend » déjà ouvertes depuis la liste : elles passent en inactives.
     @Published private var seen: Set<String> = []
     private var timer: Timer?
@@ -427,7 +433,7 @@ final class SessionStore: ObservableObject {
 
     func stop() {
         timer?.invalidate(); timer = nil
-        sessions = []
+        all = []
     }
 
     func refresh() {
@@ -441,8 +447,7 @@ final class SessionStore: ObservableObject {
                 s.running = false
                 s.seen = s.seen.filter { k in found.contains { $0.seenKey == k } }
                 Prefs.shared.noteHosts(found.map(\.host))
-                let hidden = Prefs.shared.hiddenHosts
-                s.sessions = found.filter { !hidden.contains($0.host.id) }.map { x in
+                s.all = found.map { x in
                     guard x.phase == .waiting, x.asks == nil, s.seen.contains(x.seenKey) else { return x }
                     var y = x
                     y.phase = .idle
@@ -460,5 +465,5 @@ final class SessionStore: ObservableObject {
     }
 
     /// Pour les captures : liste imposée.
-    func overrideForSnapshot(_ list: [AgentSession]) { sessions = list }
+    func overrideForSnapshot(_ list: [AgentSession]) { all = list }
 }

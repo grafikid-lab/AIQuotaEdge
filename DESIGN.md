@@ -41,3 +41,7 @@ Retours de survol, tous discrets (enum `Motion`) : l'anneau visé grossit de 6 %
 
 ## Glyphes
 Dessinés au trait blanc (`Marks.swift`), évocations géométriques et non logos officiels : fleur à six maillons (Codex), étoile à douze rayons (Claude), arche sur deux pieds (Antigravity), lunettes de pilote (Copilot), cube isométrique (Cursor).
+
+## Liste des sessions
+Clic sur l'anneau des sessions : la liste reste épinglée ouverte (punaise dans son en-tête pour la libérer) et le panneau ne rentre plus dans le bord ; survoler un anneau de service montre sa bulle par-dessus. Chaque ligne commence par l'icône de l'app du logiciel (herdr : `Resources/herdr.png`), le point d'état en pastille dans son coin. En tête, un filtre : une pastille par logiciel (glyphe et nombre de sessions), éteinte quand le logiciel est masqué ; même réglage que « Afficher les sessions de ». L'anneau des sessions n'a plus de légende : le nombre au centre suffit. Une session en travail respire très lentement (3 s), point et segment, sans attirer l'œil.
+

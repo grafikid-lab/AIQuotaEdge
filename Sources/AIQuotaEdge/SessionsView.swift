@@ -11,6 +11,12 @@ enum SessionInk {
 /// Liste des sessions, ouverte au survol de la pastille.
 struct SessionList: View {
     let sessions: [AgentSession]
+    /// Toutes les sessions, logiciels masqués compris : alimente le filtre.
+    var all: [AgentSession] = []
+    var hidden: Set<String> = []
+    var pinned = false
+    var onToggleHost: (SessionHost) -> Void = { _ in }
+    var onUnpin: () -> Void = {}
     let maxRows: Int
     let hideNames: Bool
     let s: CGFloat
@@ -33,8 +39,10 @@ struct SessionList: View {
         VStack(alignment: .leading, spacing: 0) {
             header
                 .frame(height: 26 * s, alignment: .topLeading)
+            HostFilter(all: all, hidden: self.hidden, s: s, onToggle: onToggleHost)
+                .frame(height: 34 * s, alignment: .topLeading)
             if sessions.isEmpty {
-                Text("Aucune session ouverte")
+                Text(all.isEmpty ? "Aucune session ouverte" : "Toutes les sessions sont masquées par le filtre")
                     .font(.system(size: 11 * s))
                     .foregroundStyle(inkSecondary)
                     .frame(height: 38 * s, alignment: .leading)
@@ -52,8 +60,9 @@ struct SessionList: View {
                     .padding(.leading, 17 * s)
             }
         }
-        .padding(.horizontal, 14 * s)
-        .padding(.vertical, 12 * s)
+        .padding(.leading, 20 * s)
+        .padding(.trailing, 14 * s)
+        .padding(.vertical, 16 * s)
     }
 
     private var header: some View {
@@ -71,13 +80,27 @@ struct SessionList: View {
                 .foregroundStyle(inkSecondary)
                 .lineLimit(1)
             Spacer(minLength: 0)
+            if pinned {
+                Button(action: onUnpin) {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 10 * s, weight: .semibold))
+                        .rotationEffect(.degrees(40))
+                        .foregroundStyle(inkSecondary)
+                        .frame(width: 20 * s, height: 20 * s)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Liste épinglée : clic pour la désépingler")
+                .accessibilityLabel("Désépingler la liste")
+                .transition(.opacity.combined(with: .scale(scale: 0.7)))
+            }
         }
+        .animation(Motion.spring(0.3, 0.8), value: pinned)
     }
 
     @ViewBuilder private func row(_ x: AgentSession) -> some View {
-        let content = HStack(alignment: .top, spacing: 9 * s) {
-            dot(x.phase)
-                .padding(.top, 4 * s)
+        let content = HStack(alignment: .top, spacing: 10 * s) {
+            leading(x)
             VStack(alignment: .leading, spacing: 2 * s) {
                 HStack(alignment: .firstTextBaseline, spacing: 6 * s) {
                     Text(hideNames ? x.tool.name : x.name)
@@ -134,11 +157,22 @@ struct SessionList: View {
             .allowsHitTesting(false)
     }
 
+    /// Tête de ligne : icône du logiciel, point d'état en pastille dans son coin.
+    private func leading(_ x: AgentSession) -> some View {
+        HostIcon(host: x.host, appURL: HostLook.appURL(x.host, sessions: all), size: 26 * s)
+            .overlay(alignment: .bottomTrailing) {
+                dot(x.phase)
+                    .background(Circle().fill(panelInk).padding(-2 * s))
+                    .offset(x: 2 * s, y: 2 * s)
+            }
+            .padding(.top, 2 * s)
+    }
+
     private func dot(_ p: AgentSession.Phase) -> some View {
         ZStack {
             switch p {
             case .waiting: Circle().fill(SessionInk.waiting)
-            case .working: Circle().fill(SessionInk.working)
+            case .working: Circle().fill(SessionInk.working).modifier(SlowPulse(active: true, low: 0.3))
             case .idle: Circle().stroke(SessionInk.idle, lineWidth: 1.4 * s)
             }
         }
@@ -210,6 +244,7 @@ struct SessionRingMark: View {
                         .trim(from: a + gap / 2, to: a + 1 / Double(n) - gap / 2)
                         .stroke(phaseColor(x.phase), style: StrokeStyle(lineWidth: L.ringStroke, lineCap: .butt))
                         .rotationEffect(.degrees(-90))
+                        .modifier(SlowPulse(active: x.phase == .working, low: 0.5))
                         .animation(.easeOut(duration: 0.35), value: x.phase)
                 }
                 Text("\(waiting)")
@@ -220,12 +255,10 @@ struct SessionRingMark: View {
                     .tracking(-0.4 * L.s)
             }
             .frame(width: L.ringD - L.ringStroke, height: L.ringD - L.ringStroke)
-            Text(waiting > 0 ? "t'attend\(waiting > 1 ? "ent" : "")" : "\(sessions.count) ouverte\(sessions.count > 1 ? "s" : "")")
-                .font(.system(size: 11.5 * L.s, weight: .semibold))
-                .foregroundStyle(waiting > 0 ? SessionInk.waiting : inkSecondary)
-                .lineLimit(1)
         }
         .frame(width: L.colW)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(waiting == 1 ? "1 session t'attend" : "\(waiting) sessions t'attendent")
     }
 }
 
@@ -235,5 +268,25 @@ private struct RowPress: ButtonStyle {
         configuration.label
             .opacity(configuration.isPressed ? 0.6 : 1)
             .animation(.easeOut(duration: configuration.isPressed ? 0.06 : 0.2), value: configuration.isPressed)
+    }
+}
+
+/// Respiration très lente (3 s) d'un élément en travail, comme Claude Code : on voit que ça
+/// avance sans que l'œil soit attiré. Coupée par « Réduire les animations ».
+struct SlowPulse: ViewModifier {
+    let active: Bool
+    /// Opacité au creux de la respiration.
+    let low: Double
+
+    func body(content: Content) -> some View {
+        if active && !Motion.reduced {
+            TimelineView(.animation(minimumInterval: 1 / 30)) { t in
+                let phase = t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3) / 3
+                let depth = 0.5 - 0.5 * cos(phase * 2 * .pi)
+                content.opacity(1 - (1 - low) * depth)
+            }
+        } else {
+            content
+        }
     }
 }

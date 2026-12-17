@@ -49,6 +49,46 @@ enum Snapshot {
         }
         prefs.edge = savedEdge
 
+        // Liste avec une session par logiciel, une ligne survolée.
+        // Une session par logiciel, pour voir toutes les icônes.
+        let realSessions = SessionStore.shared.all
+        let now = Date()
+        let phpstorm = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.jetbrains.PhpStorm")
+            ?? URL(fileURLWithPath: NSHomeDirectory() + "/Applications/PhpStorm.app")
+        let term = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+        func sample(_ i: Int, _ tool: ProviderID, _ name: String, _ folder: String, _ phase: AgentSession.Phase,
+                    _ min: Double, _ host: SessionHost, _ action: SessionAction) -> AgentSession {
+            AgentSession(id: "trial-\(i)", tool: tool, name: name, folder: "/tmp/\(folder)", phase: phase,
+                         since: now.addingTimeInterval(-min * 60), host: host, action: action)
+        }
+        SessionStore.shared.overrideForSnapshot([
+            sample(1, .claude, "Refonte du panneau", "quota-edge", .waiting, 2, .claudeApp, .url(URL(string: "claude://x")!)),
+            sample(2, .codex, "Corriger l'import CSV", "facturation", .waiting, 12, .chatGPTApp, .url(URL(string: "codex://x")!)),
+            sample(3, .claude, "Migration du moteur", "site-client", .waiting, 25, SessionHost(id: "air", label: "PhpStorm Air"), .air(ide: phpstorm, project: nil)),
+            sample(4, .claude, "Classes principales", "moteur", .working, 1, SessionHost(id: "herdr", label: "herdr"), .herdr(exe: "/bin/true", pane: "w1:p1", terminal: nil, attached: true)),
+            sample(5, .codex, "Tests de bout en bout", "api", .working, 3, SessionHost(id: "com.apple.Terminal", label: "Terminal"), .terminalTab(app: term, bundleID: "com.apple.terminal", tty: "ttys001")),
+            sample(6, .antigravity, "Prototype de carte", "carto", .idle, 50, .antigravityEditor, .service(.antigravity)),
+            sample(7, .claude, "Audit sécurité", "admin", .idle, 70, SessionHost(id: "air", label: "PhpStorm Air"), .air(ide: phpstorm, project: nil)),
+        ])
+        for n in ["1", "1"] {
+            let st = PanelState()
+            st.sessionsHovered = true
+            let rows = SessionStore.shared.sessions
+            if rows.count > 2 { st.hoveredSessionRow = rows[2].id; st.lastSessionRow = rows[2].id }
+            let L = EdgeLayout(s: prefs.scale, n: prefs.activeProviders.count, edge: .right, sessions: true)
+            let view = ZStack(alignment: .topTrailing) {
+                Backdrop()
+                EdgeView(prefs: prefs, store: store, panel: st, openSettings: {})
+                    .transaction { $0.animation = nil }
+                    .frame(width: L.width, height: L.height)
+            }
+            .frame(width: L.width + 40, height: L.height)
+            // Premier rendu jeté : le tout premier passage peut sortir à mi-transition.
+            write(view, to: "\(dir)/sessions-hosts.png")
+            write(view, to: "\(dir)/sessions-hosts.png")
+        }
+        SessionStore.shared.overrideForSnapshot(realSessions)
+
         // Cas limites : chargement, erreur longue, libellé long, tailles extrêmes.
         func render(_ name: String, _ hovered: ProviderID) {
             let st = PanelState()

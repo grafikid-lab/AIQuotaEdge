@@ -18,8 +18,8 @@ struct EdgeLayout {
     var padV: CGFloat { 14 * s }
     var lip: CGFloat { 56 * s }          // longueur de la lèvre qui longe le bord
     var lipW: CGFloat { 14 * s }
-    var bubbleW: CGFloat { 246 * s }
-    var bubbleH: CGFloat { 124 * s }
+    var bubbleW: CGFloat { 258 * s }
+    var bubbleH: CGFloat { 132 * s }
     var overlap: CGFloat { 34 * s }
     var bleed: CGFloat { 44 * s }        // dessin au-delà du bord de l'écran
     var goo: CGFloat { 14 * s }
@@ -34,10 +34,11 @@ struct EdgeLayout {
     var gearD: CGFloat { 30 * s }
 
     // Sessions
-    var listW: CGFloat { 292 * s }
+    var listW: CGFloat { 312 * s }
     var listRowH: CGFloat { 38 * s }
-    var listHeaderH: CGFloat { 26 * s }
-    var listPad: CGFloat { 12 * s }
+    /// Titre puis filtre par logiciel.
+    var listHeaderH: CGFloat { 26 * s + 34 * s }
+    var listPad: CGFloat { 16 * s }
     /// Rangée de l'anneau des sessions et filet sous elle.
     var topBlock: CGFloat { sessions ? rowH + 12 * s : 0 }
 
@@ -107,6 +108,10 @@ final class PanelState: ObservableObject {
     /// Dernière ligne survolée : le surlignage s'efface sur place au lieu de remonter en haut.
     @Published var lastSessionRow: String?
     @Published var gearHovered = false
+    /// Liste des sessions épinglée (clic sur l'anneau des sessions) : reste ouverte, panneau compris.
+    @Published var sessionsPinned = UserDefaults.standard.bool(forKey: "sessionsPinned") {
+        didSet { UserDefaults.standard.set(sessionsPinned, forKey: "sessionsPinned") }
+    }
     /// Vrai juste après un glisser, pour que le relâchement n'ouvre pas l'app de l'anneau.
     var suppressTap = false
     var shown: ProviderID? { hovered }
@@ -286,8 +291,8 @@ struct DetailBubble: View {
                 }
             }
         }
-        .padding(.horizontal, 15 * s)
-        .padding(.vertical, 12 * s)
+        .padding(.horizontal, 19 * s)
+        .padding(.vertical, 15 * s)
     }
 
     private var header: some View {
@@ -417,7 +422,8 @@ struct EdgeView: View {
         let L = EdgeLayout(s: prefs.scale, n: ids.count, edge: prefs.edge, sessions: prefs.showSessions)
         let shownIndex = panel.shown.flatMap { ids.firstIndex(of: $0) }
         let progress: Double = (shownIndex != nil && !panel.retracted) ? 1 : 0
-        let listOpen = L.sessions && panel.sessionsHovered && !panel.retracted
+        // Survol d'un anneau de service : la bulle passe devant la liste épinglée.
+        let listOpen = L.sessions && (panel.sessionsHovered || panel.sessionsPinned) && !panel.retracted && panel.hovered == nil
         let listLayout = SessionList.layout(sessions.sessions, maxRows: L.maxListRows)
         let listRows = max(listLayout.rows.count + (listLayout.hidden > 0 ? 1 : 0), 1)
 
@@ -431,7 +437,11 @@ struct EdgeView: View {
             // Liste des sessions
             if listOpen {
                 let b = L.list(rows: listRows, progress: 1)
-                SessionList(sessions: sessions.sessions, maxRows: L.maxListRows, hideNames: prefs.hideSessionNames,
+                SessionList(sessions: sessions.sessions, all: sessions.all, hidden: prefs.hiddenHosts,
+                            pinned: panel.sessionsPinned,
+                            onToggleHost: { prefs.setHost($0.id, visible: prefs.hiddenHosts.contains($0.id)) },
+                            onUnpin: { panel.sessionsPinned = false },
+                            maxRows: L.maxListRows, hideNames: prefs.hideSessionNames,
                             s: L.s, onOpen: { sessions.open($0) }, hoveredRow: panel.hoveredSessionRow,
                             highlightRow: panel.lastSessionRow,
                             onRowHover: {
@@ -447,6 +457,11 @@ struct EdgeView: View {
             // Sessions : anneau en tête de colonne, filet avant les services
             if L.sessions {
                 SessionRingMark(sessions: sessions.sessions, layout: L)
+                    .contentShape(Rectangle())
+                    .onTapGesture { panel.sessionsPinned.toggle() }
+                    .help(panel.sessionsPinned ? "Désépingler la liste" : "Épingler la liste ouverte")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint(panel.sessionsPinned ? "Désépingle la liste des sessions" : "Garde la liste des sessions ouverte")
                     .position(x: L.sessCenter.x, y: L.sessCenter.y + 13 * L.s)
                 Rectangle().fill(Color.white.opacity(0.09))
                     .frame(width: 36 * L.s, height: 1)
