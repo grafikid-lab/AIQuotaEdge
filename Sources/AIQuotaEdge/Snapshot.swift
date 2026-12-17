@@ -35,10 +35,14 @@ enum Snapshot {
             st.retracted = retracted
             st.sessionsHovered = name.hasSuffix("sessions")
             let L = EdgeLayout(s: prefs.scale, n: prefs.activeProviders.count, edge: edge, sessions: prefs.showSessions)
+            // Fond clair et découpe à la taille de la fenêtre : montre si l'ombre est coupée.
+            let light = ProcessInfo.processInfo.environment["AIQUOTAEDGE_SNAPSHOT_LIGHT"] != nil
             let view = ZStack(alignment: edge == .right ? .topTrailing : .topLeading) {
-                Backdrop()
+                if light { Color(hex: "#F4F7F8") } else { Backdrop() }
                 EdgeView(prefs: prefs, store: store, panel: st, openSettings: {})
                     .transaction { $0.animation = nil }
+                    .frame(width: L.width, height: L.height)
+                    .clipped()
             }
             .frame(width: L.width + 160, height: L.height)
             write(view, to: "\(dir)/\(name).png")

@@ -23,6 +23,11 @@ struct EdgeLayout {
     var overlap: CGFloat { 34 * s }
     var bleed: CGFloat { 44 * s }        // dessin au-delà du bord de l'écran
     var goo: CGFloat { 14 * s }
+    /// Marges transparentes de la fenêtre pour que l'ombre portée (rayon 18, 10 vers le bas)
+    /// ne soit pas coupée : côté intérieur, haut, bas.
+    var shadowSide: CGFloat { 48 * s }
+    var shadowTop: CGFloat { 30 * s }
+    var shadowBottom: CGFloat { 50 * s }
 
     /// Réglages : petite roue discrète au pied de la colonne.
     var gearRowH: CGFloat { 34 * s }
@@ -36,10 +41,10 @@ struct EdgeLayout {
     /// Rangée de l'anneau des sessions et filet sous elle.
     var topBlock: CGFloat { sessions ? rowH + 12 * s : 0 }
 
-    var colTop: CGFloat { lip + 14 * s }
+    var colTop: CGFloat { shadowTop + lip }
     var colH: CGFloat { padV * 2 + topBlock + CGFloat(max(n, 1)) * rowH + gearRowH }
-    var width: CGFloat { max(bubbleW, sessions ? listW : 0) - overlap + colW + 24 * s }
-    var height: CGFloat { colTop + colH + lip + 20 * s }
+    var width: CGFloat { max(bubbleW, sessions ? listW : 0) - overlap + colW + shadowSide }
+    var height: CGFloat { colTop + colH + lip + shadowBottom }
     var retractDistance: CGFloat { colW - 14 * s }
 
     func mx(_ x: CGFloat) -> CGFloat { edge == .right ? x : width - x }
@@ -57,11 +62,11 @@ struct EdgeLayout {
     var sessHitR: CGFloat { ringD / 2 + 8 * s }
     var dividerY: CGFloat { colTop + padV + rowH + 2 * s }
     /// Lignes que la liste peut montrer dans la hauteur du panneau.
-    var maxListRows: Int { max(1, Int((height - 8 * s - listHeaderH - listPad * 2) / listRowH)) }
+    var maxListRows: Int { max(1, Int((height - shadowTop - shadowBottom - listHeaderH - listPad * 2) / listRowH)) }
     func listH(rows: Int) -> CGFloat { listPad * 2 + listHeaderH + CGFloat(max(rows, 1)) * listRowH }
     func listR(rows: Int, progress: Double) -> CGRect {
         let h = listH(rows: rows)
-        let y = min(max(sessCenterR.y - 40 * s, 4 * s), height - h - 4 * s)
+        let y = min(max(sessCenterR.y - 40 * s, shadowTop), height - h - shadowBottom)
         let w = listW * CGFloat(progress)
         let maxX = width - colW + overlap
         return CGRect(x: maxX - w, y: y, width: w, height: h)
@@ -71,7 +76,7 @@ struct EdgeLayout {
     }
     func bubbleR(row: Double, progress: Double) -> CGRect {
         let cy = colTop + padV + topBlock + rowH * CGFloat(row) + ringD / 2 + 4 * s
-        let y = min(max(cy - bubbleH / 2, 4 * s), height - bubbleH - 4 * s)
+        let y = min(max(cy - bubbleH / 2, shadowTop), height - bubbleH - shadowBottom)
         let w = bubbleW * CGFloat(progress)
         let maxX = width - colW + overlap
         return CGRect(x: maxX - w, y: y, width: w, height: bubbleH)
