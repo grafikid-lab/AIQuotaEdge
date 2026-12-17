@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var settingsWindow: NSWindow?
     private var visibleItem: NSMenuItem!
+    private var updateItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -14,6 +15,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let i = args.firstIndex(of: "--snapshot"), args.indices.contains(i + 1) {
             Task { @MainActor in
                 await Snapshot.run(to: args[i + 1])
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        if args.contains("--update") {
+            // Mise à jour en ligne de commande : vérifie, installe si une version plus récente existe.
+            Task { @MainActor in
+                let u = Updater.shared
+                u.check()
+                while u.phase == .checking { try? await Task.sleep(nanoseconds: 200_000_000) }
+                switch u.phase {
+                case .available(let r):
+                    print("Version \(r.version) disponible, installation…")
+                    u.install()
+                    while case .installing = u.phase { try? await Task.sleep(nanoseconds: 200_000_000) }
+                    if case .failed(let m) = u.phase { print("Échec : \(m)") }
+                case .failed(let m): print("Échec : \(m)")
+                default: print("AI Quota Edge \(u.current) est à jour.")
+                }
                 NSApp.terminate(nil)
             }
             return
@@ -33,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edge = EdgePanelController(openSettings: { [weak self] in self?.openSettings() })
         UsageStore.shared.refresh(force: true)
         buildStatusItem()
+        Updater.shared.start()
         if CommandLine.arguments.contains("--settings") { openSettings() }
     }
 
@@ -48,6 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refresh.target = self
         menu.addItem(refresh)
         menu.addItem(.separator())
+        updateItem = NSMenuItem(title: "", action: #selector(openSettingsAction), keyEquivalent: "")
+        updateItem.target = self
+        updateItem.isHidden = true
+        menu.addItem(updateItem)
         let settings = NSMenuItem(title: "Réglages…", action: #selector(openSettingsAction), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
@@ -81,6 +106,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         visibleItem.state = Prefs.shared.panelVisible ? .on : .off
+        if let r = Updater.shared.available {
+            updateItem.title = "Mise à jour \(r.version) disponible…"
+            updateItem.isHidden = false
+        } else {
+            updateItem.isHidden = true
+        }
     }
 }
 

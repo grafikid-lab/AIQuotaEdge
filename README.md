@@ -67,9 +67,27 @@ Les tarifs sont dans `Sources/AIQuotaEdge/Cost.swift` (`Pricing`).
 - Glisser le noir du panneau vers le haut ou le bas : déplace le panneau le long du bord (la bulle ouverte suit ; position gardée, même réglage que « Hauteur »). Un clic sans mouvement épingle toujours la bulle.
 - Clic sur le nom du service (ou l'icône à côté) : ouvre l'app associée (ChatGPT, Claude, Antigravity, github.com/settings/copilot, Cursor par défaut ; modifiable dans les réglages).
 - Roue dentée ou icône de la barre de menus : réglages (bord, hauteur, taille, rentrée auto, couleurs, services, fréquence).
+- `AIQuotaEdge --update` : cherche et installe la dernière version publiée.
 - `AIQuotaEdge --icon <dossier>` : redessine l'icône en PNG (16 à 1024 px) ; `iconutil` en fait `Resources/AppIcon.icns`.
 - `AIQuotaEdge --promo <sortie.mp4>` : regénère la vidéo de présentation (valeurs de démonstration, ffmpeg requis).
 - `AIQuotaEdge --snapshot <dossier>` : rend le panneau et les réglages en PNG (vérification sans permission d'écran).
+
+## Mises à jour
+
+Réglages, section « Mises à jour » : version installée, recherche automatique (une fois par jour, désactivable) et bouton « Rechercher ». Quand une version plus récente est publiée, le bouton « Mettre à jour et relancer » apparaît, et le menu de la barre l'annonce.
+
+L'installation ne se fait que sur clic. L'app lit la dernière release de ce dépôt sur l'API GitHub, télécharge `AIQuotaEdge.zip` et `AIQuotaEdge.zip.sha256`, refuse l'archive si l'empreinte ne correspond pas, vérifie l'identifiant du paquet, la version et la signature, remplace l'app à son emplacement puis la relance. Les réglages sont conservés. Ces requêtes vers GitHub sont les seules connexions réseau de l'app.
+
+En ligne de commande : `AIQuotaEdge --update`.
+
+La version 1.0 n'a pas ce mécanisme : télécharge une fois la 1.1 à la main, les suivantes s'installeront d'un clic.
+
+Publier une version : changer `VERSION`, puis
+
+```bash
+./build-app.sh zip
+gh release create v$(cat VERSION) build/AIQuotaEdge.zip build/AIQuotaEdge.zip.sha256
+```
 
 ## Limites connues
 - Copilot passe par une API interne de GitHub (`copilot_internal`), qui peut changer sans préavis.

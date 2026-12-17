@@ -74,7 +74,11 @@ enum Snapshot {
         prefs.scale = savedScale
 
         // Les contrôles AppKit du Form ne passent pas par ImageRenderer : vraie fenêtre hors écran.
-        let w = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 500, height: 1000),
+        if ProcessInfo.processInfo.environment["AIQUOTAEDGE_UPDATE_FEED"] != nil {
+            Updater.shared.check()
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        let w = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 500, height: 2000),
                          styleMask: [.titled], backing: .buffered, defer: false)
         w.appearance = NSAppearance(named: .darkAqua)
         let host = NSHostingView(rootView: SettingsView(prefs: prefs, store: store))

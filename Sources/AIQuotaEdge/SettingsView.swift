@@ -6,6 +6,7 @@ struct SettingsView: View {
     @ObservedObject var prefs: Prefs
     @ObservedObject var store: UsageStore
     @ObservedObject var login = LoginItem.shared
+    @ObservedObject var updater = Updater.shared
 
     var body: some View {
         Form {
@@ -107,6 +108,16 @@ struct SettingsView: View {
                 Text("Antigravity est lu par la commande agy, au plus toutes les 2 minutes.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            }
+
+            Section("Mises à jour") {
+                LabeledContent("Version installée") {
+                    Text(updater.build.isEmpty ? updater.current : "\(updater.current) (build \(updater.build))")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Toggle("Rechercher automatiquement chaque jour", isOn: $updater.autoCheck)
+                UpdateStatusRow(updater: updater)
             }
 
             Section("Système") {
@@ -228,6 +239,50 @@ private struct ProviderRow: View {
             let parts = [u.short, u.long].compactMap { $0 }.map { "\($0.label) \(Fmt.percent($0.effectivePercent))" }
             let age = u.measuredAt.map { " · mesuré \(Fmt.age(of: $0))" } ?? ""
             Text(parts.joined(separator: " · ") + age)
+        }
+    }
+}
+
+/// État de la mise à jour et action correspondante.
+private struct UpdateStatusRow: View {
+    @ObservedObject var updater: Updater
+
+    var body: some View {
+        switch updater.phase {
+        case .available(let r):
+            LabeledContent("Version \(r.version) disponible") {
+                HStack(spacing: 12) {
+                    Link("Nouveautés", destination: r.page)
+                    Button(r.installable ? "Mettre à jour et relancer" : "Télécharger") { updater.install() }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            Text(r.installable
+                 ? "Télécharge la version sur GitHub, vérifie son empreinte SHA-256, remplace l'app et la relance. Tes réglages sont conservés."
+                 : "Cette version ne s'installe pas d'un clic : le bouton ouvre sa page GitHub.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        case .checking:
+            LabeledContent("Recherche en cours…") { ProgressView().controlSize(.small) }
+        case .installing(let step):
+            LabeledContent(step) { ProgressView().controlSize(.small) }
+        case .failed(let message):
+            LabeledContent {
+                Button("Réessayer") { updater.check() }
+            } label: {
+                Text(message).foregroundStyle(.red)
+            }
+        case .upToDate, .idle:
+            LabeledContent(updater.phase == .upToDate ? "AI Quota Edge est à jour" : "Dernière vérification") {
+                HStack(spacing: 10) {
+                    if let d = updater.lastCheck {
+                        Text(d.formatted(date: Calendar.current.isDateInToday(d) ? .omitted : .abbreviated, time: .shortened))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("Rechercher") { updater.check() }
+                }
+            }
         }
     }
 }
