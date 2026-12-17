@@ -18,6 +18,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        if let i = args.firstIndex(of: "--promo"), args.indices.contains(i + 1) {
+            Task { @MainActor in
+                await Promo.run(to: args[i + 1])
+                NSApp.terminate(nil)
+            }
+            return
+        }
         edge = EdgePanelController(openSettings: { [weak self] in self?.openSettings() })
         UsageStore.shared.refresh(force: true)
         buildStatusItem()
