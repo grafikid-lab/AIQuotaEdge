@@ -8,6 +8,8 @@ struct EdgeLayout {
     let s: CGFloat
     let n: Int
     let edge: DockEdge
+    /// Pastille des sessions sous les anneaux.
+    var sessions: Bool = false
 
     var colW: CGFloat { 88 * s }
     var ringD: CGFloat { 56 * s }
@@ -24,10 +26,17 @@ struct EdgeLayout {
     var bleed: CGFloat { 44 * s }        // dessin au-delà du bord de l'écran
     var goo: CGFloat { 14 * s }
 
+    var sessD: CGFloat { 50 * s }
+    var listW: CGFloat { 292 * s }
+    var listRowH: CGFloat { 38 * s }
+    var listHeaderH: CGFloat { 26 * s }
+    var listPad: CGFloat { 12 * s }
+
     var colTop: CGFloat { lip + 14 * s }
     var colH: CGFloat { padV * 2 + CGFloat(max(n, 1)) * rowH }
-    var width: CGFloat { bubbleW - overlap + colW + 24 * s }
-    var height: CGFloat { colTop + colH + gearGap + gearD + 34 * s }
+    var sessBlock: CGFloat { sessions ? sessD + gearGap : 0 }
+    var width: CGFloat { max(bubbleW, sessions ? listW : 0) - overlap + colW + 24 * s }
+    var height: CGFloat { colTop + colH + gearGap + sessBlock + gearD + 34 * s }
     var retractDistance: CGFloat { colW - 14 * s }
 
     func mx(_ x: CGFloat) -> CGFloat { edge == .right ? x : width - x }
@@ -38,7 +47,18 @@ struct EdgeLayout {
     // Formes, en repère « bord droit » avant miroir.
     var columnR: CGRect { CGRect(x: width - colW, y: colTop, width: colW + bleed, height: colH) }
     var lipR: CGRect { CGRect(x: width - lipW, y: colTop - lip, width: lipW + bleed, height: colH + lip * 2) }
-    var gearCenterR: CGPoint { CGPoint(x: width - colW / 2, y: colTop + colH + gearGap + gearD / 2) }
+    var gearCenterR: CGPoint { CGPoint(x: width - colW / 2, y: colTop + colH + gearGap + sessBlock + gearD / 2) }
+    var sessCenterR: CGPoint { CGPoint(x: width - colW / 2, y: colTop + colH + gearGap + sessD / 2) }
+    /// Lignes que la liste peut montrer dans la hauteur du panneau.
+    var maxListRows: Int { max(1, Int((height - 8 * s - listHeaderH - listPad * 2) / listRowH)) }
+    func listH(rows: Int) -> CGFloat { listPad * 2 + listHeaderH + CGFloat(max(rows, 1)) * listRowH }
+    func listR(rows: Int, progress: Double) -> CGRect {
+        let h = listH(rows: rows)
+        let y = min(max(sessCenterR.y - h / 2, 4 * s), height - h - 4 * s)
+        let w = listW * CGFloat(progress)
+        let maxX = width - colW + overlap
+        return CGRect(x: maxX - w, y: y, width: w, height: h)
+    }
     func ringCenterR(_ i: Int) -> CGPoint {
         CGPoint(x: width - colW / 2, y: colTop + padV + rowH * CGFloat(i) + ringD / 2 + 4 * s)
     }
@@ -54,6 +74,8 @@ struct EdgeLayout {
     var column: CGRect { mr(columnR) }
     var lipRect: CGRect { mr(lipR) }
     var gearCenter: CGPoint { CGPoint(x: mx(gearCenterR.x), y: gearCenterR.y) }
+    var sessCenter: CGPoint { CGPoint(x: mx(sessCenterR.x), y: sessCenterR.y) }
+    func list(rows: Int, progress: Double) -> CGRect { mr(listR(rows: rows, progress: progress)) }
     func ringCenter(_ i: Int) -> CGPoint { let p = ringCenterR(i); return CGPoint(x: mx(p.x), y: p.y) }
     func bubble(row: Double, progress: Double) -> CGRect { mr(bubbleR(row: row, progress: progress)) }
     var retractSign: CGFloat { edge == .right ? 1 : -1 }
@@ -67,6 +89,9 @@ final class PanelState: ObservableObject {
     @Published var openHover = false
     /// Glisser vertical en cours : la bulle reste ouverte et suit le panneau.
     @Published var dragging = false
+    /// Survol de la pastille des sessions : la liste s'ouvre.
+    @Published var sessionsHovered = false
+    @Published var hoveredSessionRow: String?
     /// Vrai juste après un glisser, pour que le relâchement n'ouvre pas l'app de l'anneau.
     var suppressTap = false
     var shown: ProviderID? { hovered }
@@ -84,10 +109,12 @@ struct GooBackground: View, Animatable {
     var layout: EdgeLayout
     var bubbleRow: Double
     var bubbleProgress: Double
+    var listRows: Int = 0
+    var listProgress: Double = 0
 
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(bubbleRow, bubbleProgress) }
-        set { bubbleRow = newValue.first; bubbleProgress = newValue.second }
+    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, Double> {
+        get { AnimatablePair(AnimatablePair(bubbleRow, bubbleProgress), listProgress) }
+        set { bubbleRow = newValue.first.first; bubbleProgress = newValue.first.second; listProgress = newValue.second }
     }
 
     var body: some View {
@@ -102,6 +129,14 @@ struct GooBackground: View, Animatable {
                 l.fill(Path(roundedRect: L.lipRect, cornerRadius: L.lipW), with: fill)
                 let g = L.gearCenter
                 l.fill(Path(ellipseIn: CGRect(x: g.x - L.gearD / 2, y: g.y - L.gearD / 2, width: L.gearD, height: L.gearD)), with: fill)
+                if L.sessions {
+                    let c = L.sessCenter
+                    l.fill(Path(ellipseIn: CGRect(x: c.x - L.sessD / 2, y: c.y - L.sessD / 2, width: L.sessD, height: L.sessD)), with: fill)
+                    if listProgress > 0.01 {
+                        let b = L.list(rows: listRows, progress: listProgress)
+                        l.fill(Path(roundedRect: b, cornerRadius: min(24 * L.s, b.width / 2)), with: fill)
+                    }
+                }
                 if bubbleProgress > 0.01 {
                     let b = L.bubble(row: bubbleRow, progress: bubbleProgress)
                     l.fill(Path(roundedRect: b, cornerRadius: min(28 * L.s, b.width / 2)), with: fill)
@@ -320,18 +355,44 @@ struct EdgeView: View {
     @ObservedObject var prefs: Prefs
     @ObservedObject var store: UsageStore
     @ObservedObject var panel: PanelState
+    @ObservedObject var sessions: SessionStore = .shared
     let openSettings: () -> Void
 
     var body: some View {
         let ids = prefs.activeProviders
-        let L = EdgeLayout(s: prefs.scale, n: ids.count, edge: prefs.edge)
+        let L = EdgeLayout(s: prefs.scale, n: ids.count, edge: prefs.edge, sessions: prefs.showSessions)
         let shownIndex = panel.shown.flatMap { ids.firstIndex(of: $0) }
         let progress: Double = (shownIndex != nil && !panel.retracted) ? 1 : 0
+        let listOpen = L.sessions && panel.sessionsHovered && !panel.retracted
+        let listLayout = SessionList.layout(sessions.sessions, maxRows: L.maxListRows)
+        let listRows = max(listLayout.rows.count + (listLayout.hidden > 0 ? 1 : 0), 1)
 
         ZStack(alignment: .topLeading) {
-            GooBackground(layout: L, bubbleRow: Double(shownIndex ?? lastRow(ids)), bubbleProgress: progress)
+            GooBackground(layout: L, bubbleRow: Double(shownIndex ?? lastRow(ids)), bubbleProgress: progress,
+                          listRows: listRows, listProgress: listOpen ? 1 : 0)
                 .animation(.spring(response: 0.42, dampingFraction: 0.78), value: progress)
                 .animation(.spring(response: 0.38, dampingFraction: 0.86), value: shownIndex)
+                .animation(.spring(response: 0.42, dampingFraction: 0.8), value: listOpen)
+
+            // Liste des sessions
+            if listOpen {
+                let b = L.list(rows: listRows, progress: 1)
+                SessionList(sessions: sessions.sessions, maxRows: L.maxListRows, hideNames: prefs.hideSessionNames,
+                            s: L.s, onOpen: { sessions.open($0) }, hoveredRow: panel.hoveredSessionRow,
+                            onRowHover: { panel.hoveredSessionRow = $0; panel.openHover = $0 != nil })
+                    .frame(width: L.listW - L.overlap, height: b.height, alignment: .topLeading)
+                    .offset(x: L.edge == .right ? b.minX : b.minX + L.overlap, y: b.minY)
+                    .transition(.asymmetric(
+                        insertion: .opacity.animation(.easeOut(duration: 0.22).delay(0.12)),
+                        removal: .opacity.animation(.easeOut(duration: 0.08))))
+            }
+
+            // Pastille des sessions
+            if L.sessions {
+                SessionBadge(waiting: sessions.waiting.count, working: sessions.workingCount, s: L.s)
+                    .position(L.sessCenter)
+                    .help("Sessions : survoler pour la liste")
+            }
 
             // Bulle
             if let i = shownIndex, let id = panel.shown {

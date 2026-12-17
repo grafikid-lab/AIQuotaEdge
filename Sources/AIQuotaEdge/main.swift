@@ -42,6 +42,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        if args.contains("--sessions") {
+            // Diagnostic : liste les sessions vues par la pastille.
+            Task.detached {
+                let t0 = Date()
+                let all = SessionScanner.scan(tools: [.claude, .codex, .antigravity])
+                let label: [AgentSession.Phase: String] = [.waiting: "t'attend", .working: "travaille", .idle: "inactive"]
+                for s in all {
+                    print("\(label[s.phase] ?? "?") · \(s.tool.name) · \(s.name.prefix(40)) · \(SessionScanner.folderName(s.folder) ?? "-") · \(s.where_) · \(Fmt.age(of: s.since))\(s.link == nil ? "" : " · lien")")
+                }
+                print("\(all.count) sessions lues en \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+                await MainActor.run { NSApp.terminate(nil) }
+            }
+            return
+        }
         if args.contains("--update") {
             // Mise à jour en ligne de commande : vérifie, installe si une version plus récente existe.
             Task { @MainActor in

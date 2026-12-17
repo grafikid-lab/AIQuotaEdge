@@ -78,7 +78,8 @@ final class EdgePanelController {
             prefs.$verticalPosition.map { _ in () }.eraseToAnyPublisher(),
             prefs.$scale.map { _ in () }.eraseToAnyPublisher(),
             prefs.$screenIndex.map { _ in () }.eraseToAnyPublisher(),
-            prefs.$enabled.map { _ in () }.eraseToAnyPublisher()
+            prefs.$enabled.map { _ in () }.eraseToAnyPublisher(),
+            prefs.$showSessions.map { _ in () }.eraseToAnyPublisher()
         )
         .receive(on: RunLoop.main)
         .sink { [weak self] in self?.place() }
@@ -87,6 +88,10 @@ final class EdgePanelController {
         prefs.$panelVisible.receive(on: RunLoop.main).sink { [weak self] v in
             guard let self else { return }
             if v { self.panel.orderFrontRegardless() } else { self.panel.orderOut(nil) }
+        }.store(in: &bag)
+
+        prefs.$showSessions.receive(on: RunLoop.main).sink { [weak self] on in
+            if on { SessionStore.shared.start() } else { SessionStore.shared.stop(); self?.state.sessionsHovered = false }
         }.store(in: &bag)
 
         prefs.$autoRetract.receive(on: RunLoop.main).sink { [weak self] on in
@@ -118,7 +123,13 @@ final class EdgePanelController {
     }
 
     var layout: EdgeLayout {
-        EdgeLayout(s: prefs.scale, n: prefs.activeProviders.count, edge: prefs.edge)
+        EdgeLayout(s: prefs.scale, n: prefs.activeProviders.count, edge: prefs.edge, sessions: prefs.showSessions)
+    }
+
+    /// Lignes de la liste des sessions, comme EdgeView les calcule.
+    private var listRows: Int {
+        let l = SessionList.layout(SessionStore.shared.sessions, maxRows: layout.maxListRows)
+        return max(l.rows.count + (l.hidden > 0 ? 1 : 0), 1)
     }
 
     var screen: NSScreen {
@@ -225,6 +236,7 @@ final class EdgePanelController {
         if state.retracted { return false }
         let g = L.gearCenter
         if hypot(p.x - g.x, p.y - g.y) < L.gearD / 2 + 4 * L.s { return false }
+        if L.sessions, hypot(p.x - L.sessCenter.x, p.y - L.sessCenter.y) < L.sessD / 2 + 4 * L.s { return false }
         let edgeX = prefs.edge == .right ? L.width : 0
         let distEdge = abs(p.x - edgeX)
         let inCol = L.column.contains(p) && distEdge <= L.colW
@@ -253,6 +265,7 @@ final class EdgePanelController {
 
         var inside = false
         var row: Int?
+        var overBadge = false
 
         if state.retracted {
             let lip = L.lipRect
@@ -266,7 +279,15 @@ final class EdgePanelController {
                 inBubble = L.bubble(row: Double(i), progress: 1).insetBy(dx: -pad, dy: -pad).contains(p)
             }
             let inCol = col.contains(p) && distEdge <= L.colW + pad
-            inside = inCol || inGear || inBubble || (L.lipRect.contains(p) && distEdge < L.lipW + pad)
+            var inList = false
+            if L.sessions {
+                let c = L.sessCenter
+                overBadge = hypot(p.x - c.x, p.y - c.y) < L.sessD / 2 + pad
+                if state.sessionsHovered {
+                    inList = L.list(rows: listRows, progress: 1).insetBy(dx: -pad, dy: -pad).contains(p)
+                }
+            }
+            inside = inCol || inGear || inBubble || overBadge || inList || (L.lipRect.contains(p) && distEdge < L.lipW + pad)
             if inCol && !inGear {
                 for i in ids.indices {
                     let c = L.ringCenter(i)
@@ -287,11 +308,18 @@ final class EdgePanelController {
             if state.retracted { state.retracted = false }
             if let r = row, ids.indices.contains(r), state.hovered != ids[r] {
                 state.hovered = ids[r]
+                state.sessionsHovered = false
             }
-        } else if leaveWork == nil && (state.hovered != nil || (prefs.autoRetract && !state.retracted)) {
+            if overBadge && !state.sessionsHovered {
+                state.sessionsHovered = true
+                state.hovered = nil
+                SessionStore.shared.refresh()
+            }
+        } else if leaveWork == nil && (state.hovered != nil || state.sessionsHovered || (prefs.autoRetract && !state.retracted)) {
             let w = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.state.hovered = nil
+                self.state.sessionsHovered = false
                 self.leaveWork = nil
                 if self.prefs.autoRetract {
                     let r = DispatchWorkItem { [weak self] in self?.state.retracted = true }

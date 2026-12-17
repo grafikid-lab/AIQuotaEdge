@@ -61,6 +61,16 @@ Estimation des tokens consommés depuis le début de la fenêtre hebdomadaire (r
 
 Les tarifs sont dans [`Resources/prices.json`](Resources/prices.json) (dollars par million de tokens, plus des alias de noms de modèles). L'app livre sa copie et, si « Garder les prix à jour » est actif, télécharge une fois par jour la version publiée ici pour chiffrer les nouveaux modèles sans attendre une version de l'app. Une liste invalide est ignorée. Pour ajouter un modèle : modifier ce fichier, changer `updated`, pousser.
 
+## Sessions ouvertes
+Une pastille sous les anneaux compte les sessions qui **t'attendent** : elles ont fini leur tour depuis moins de 2 h. Un point turquoise signale une session **au travail**. Au survol, la liste montre chaque session avec un point d'état (orange : t'attend, turquoise : travaille, cercle vide : inactive), son nom, son dossier et le service. Un clic ouvre la session dans l'app Claude (`claude://code/continue`) ou ChatGPT (`codex://threads/…`) ; une session lancée dans un terminal n'a pas de lien direct. Ouvrir une session qui t'attend la fait passer en inactive.
+
+Sources, lues en local et en lecture seule (formats internes, non documentés) :
+- Claude Code (CLI, app Claude, éditeurs) : fiches `~/.claude/sessions/<pid>.json` des processus en vie (nom, dossier, état `busy` ou `idle`).
+- Codex : fils récents de `~/.codex/state_5.sqlite` (hors `codex exec` et sous-agents), état tiré du dernier `task_started`, `task_complete` ou `turn_aborted` du journal du fil.
+- Antigravity : conversation la plus récente du dossier de chaque `agy` interactif en cours, et conversations de l'éditeur s'il est ouvert ; au travail si sa base a été écrite dans la dernière minute.
+
+Limites : l'état « bloquée sur une permission » n'est enregistré par aucun outil ; une telle session apparaît « au travail » (Codex : inactive après 15 min sans écriture). Les sessions cloud ne sont pas sur le Mac. Réglage « Masquer les noms et les dossiers » pour les partages d'écran.
+
 ## Usage
 - Survol d'un anneau : bulle de détail (5 h, semaine, coût de la semaine).
 - Glisser le noir du panneau vers le haut ou le bas : déplace le panneau le long du bord (la bulle ouverte suit ; position gardée, même réglage que « Hauteur »).

@@ -25,6 +25,10 @@ final class Prefs: ObservableObject {
     @Published var antigravityModel: String { didSet { d.set(antigravityModel, forKey: "antigravityModel") } }
     /// Anneau Antigravity en dégradé (couleurs du logo) ; faux dès qu'une couleur unie est choisie.
     @Published var antigravityGradient: Bool { didSet { d.set(antigravityGradient, forKey: "antigravityGradient") } }
+    /// Pastille des sessions actives sous les anneaux.
+    @Published var showSessions: Bool { didSet { d.set(showSessions, forKey: "showSessions") } }
+    /// Liste des sessions sans noms ni dossiers (partage d'écran).
+    @Published var hideSessionNames: Bool { didSet { d.set(hideSessionNames, forKey: "hideSessionNames") } }
 
     private init() {
         edge = DockEdge(rawValue: d.string(forKey: "edge") ?? "") ?? .right
@@ -37,6 +41,8 @@ final class Prefs: ObservableObject {
         panelVisible = d.object(forKey: "panelVisible") as? Bool ?? true
         antigravityModel = d.string(forKey: "antigravityModel") ?? ""
         antigravityGradient = d.object(forKey: "antigravityGradient") as? Bool ?? true
+        showSessions = d.object(forKey: "showSessions") as? Bool ?? true
+        hideSessionNames = d.object(forKey: "hideSessionNames") as? Bool ?? false
         let e = d.dictionary(forKey: "enabled") ?? [:]
         let c = d.dictionary(forKey: "colors") ?? [:]
         let p = d.dictionary(forKey: "plans") ?? [:]

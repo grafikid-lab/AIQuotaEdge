@@ -9,6 +9,7 @@ enum Snapshot {
         let store = UsageStore.shared
         let prefs = Prefs.shared
         store.refresh(force: true)
+        if prefs.showSessions { SessionStore.shared.refresh() }
         for _ in 0..<480 where store.state(.antigravity) == .loading || store.state(.codex) == .loading || store.state(.copilot) == .loading || store.state(.cursor) == .loading || store.costs[.claude] == nil || store.costs[.codex] == nil || store.costs[.antigravity] == nil {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
@@ -23,6 +24,8 @@ enum Snapshot {
             ("panel-cursor", .cursor, false, .right),
             ("panel-retracted", nil, true, .right),
             ("panel-left-claude", .claude, false, .left),
+            ("panel-sessions", nil, false, .right),
+            ("panel-left-sessions", nil, false, .left),
         ]
         let savedEdge = prefs.edge
         for (name, hovered, retracted, edge) in scenes {
@@ -30,7 +33,8 @@ enum Snapshot {
             let st = PanelState()
             st.hovered = hovered
             st.retracted = retracted
-            let L = EdgeLayout(s: prefs.scale, n: prefs.activeProviders.count, edge: edge)
+            st.sessionsHovered = name.hasSuffix("sessions")
+            let L = EdgeLayout(s: prefs.scale, n: prefs.activeProviders.count, edge: edge, sessions: prefs.showSessions)
             let view = ZStack(alignment: edge == .right ? .topTrailing : .topLeading) {
                 Backdrop()
                 EdgeView(prefs: prefs, store: store, panel: st, openSettings: {})
@@ -45,7 +49,7 @@ enum Snapshot {
         func render(_ name: String, _ hovered: ProviderID) {
             let st = PanelState()
             st.hovered = hovered
-            let L = EdgeLayout(s: prefs.scale, n: prefs.activeProviders.count, edge: prefs.edge)
+            let L = EdgeLayout(s: prefs.scale, n: prefs.activeProviders.count, edge: prefs.edge, sessions: prefs.showSessions)
             let view = ZStack(alignment: .topTrailing) {
                 Backdrop()
                 EdgeView(prefs: prefs, store: store, panel: st, openSettings: {})

@@ -59,6 +59,26 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Sessions") {
+                Toggle(isOn: $prefs.showSessions) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Afficher les sessions ouvertes")
+                        Text("Une pastille sous les anneaux compte les sessions qui ont fini leur tour depuis moins de 2 h et t'attendent ; un point turquoise signale une session au travail. Survoler la pastille ouvre la liste ; un clic ouvre la session dans l'app Claude ou ChatGPT. Lu en local, sans rien envoyer.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: $prefs.hideSessionNames) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Masquer les noms et les dossiers")
+                        Text("Pour un partage d'écran : la liste ne montre que le service et l'état.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(!prefs.showSessions)
+            }
+
             Section("Position") {
                 Picker("Bord", selection: $prefs.edge) {
                     ForEach(DockEdge.allCases) { Text($0.label).tag($0) }
