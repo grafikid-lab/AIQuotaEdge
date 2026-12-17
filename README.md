@@ -54,7 +54,7 @@ Aucun jeton n'est lu par l'app : `claude` et `codex` utilisent leur propre conne
 ## Coût de la semaine (équivalent API)
 Estimation des tokens consommés depuis le début de la fenêtre hebdomadaire (remise à zéro moins 7 jours), au tarif API public. Le forfait ne facture pas ce montant ; il indique ce que la même consommation coûterait à l'API.
 - Claude Code : messages assistant de `~/.claude/projects/**/*.jsonl`, dédoublonnés par id ; entrée, sortie, lecture cache, écriture cache 5 min et 1 h. Tarifs : doc API Anthropic (Opus 5.5 4/20 $, Fable 5.2 8/40 $, Opus 5 5/25 $, Sonnet 5.5 2/10 $, Haiku 5.5 0,10/0,50 $ par MTok).
-- Codex : écarts entre événements `token_count` cumulés, au modèle du `turn_context`. Tarifs : developers.openai.com/api/docs/pricing (gpt-6.3-astra 8/40 $, cache 0,40 $ ; gpt-5.6-luna 0,20/1,20 $, cache 0,02 $). `codex-auto-review` n'a pas de tarif public : non compté, la bulle affiche « partiel ».
+- Codex : écarts entre événements `token_count` cumulés, au modèle du `turn_context`. Tarifs : developers.openai.com/api/docs/pricing (gpt-6-astra 10/50 $, cache 1 $ ; gpt-6.3-astra 8/40 $, cache 0,40 $ ; gpt-5.6-luna 0,20/1,20 $, cache 0,02 $). `codex-auto-review` n'a pas de tarif public : non compté, la bulle affiche « partiel ».
 - Cursor : réponses de `~/.cursor/projects/*/agent-transcripts` qui notent leurs tokens et leur date, regroupées par identifiant, sur les 7 derniers jours. Les modèles maison de Cursor (Composer) n'ont pas de tarif public : non comptés, « partiel ».
 - Antigravity, Copilot : aucun compteur de tokens lisible en local, pas d'estimation.
 

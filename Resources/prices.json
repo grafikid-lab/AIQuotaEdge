@@ -80,6 +80,13 @@
       "cacheWrite5m": 0.25,
       "cacheWrite1h": 0.25
     },
+    "gpt-6-astra": {
+      "input": 10,
+      "output": 50,
+      "cacheRead": 1.0,
+      "cacheWrite5m": 12.5,
+      "cacheWrite1h": 12.5
+    },
     "gpt-6.3-astra": {
       "input": 8,
       "output": 40,
