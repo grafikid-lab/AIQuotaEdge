@@ -8,7 +8,7 @@ struct EdgeLayout {
     let s: CGFloat
     let n: Int
     let edge: DockEdge
-    /// Pastille des sessions sous les anneaux.
+    /// Anneau des sessions en tête de colonne.
     var sessions: Bool = false
 
     var colW: CGFloat { 88 * s }
@@ -21,22 +21,25 @@ struct EdgeLayout {
     var bubbleW: CGFloat { 246 * s }
     var bubbleH: CGFloat { 124 * s }
     var overlap: CGFloat { 34 * s }
-    var gearD: CGFloat { 50 * s }
-    var gearGap: CGFloat { 12 * s }
     var bleed: CGFloat { 44 * s }        // dessin au-delà du bord de l'écran
     var goo: CGFloat { 14 * s }
 
-    var sessD: CGFloat { 50 * s }
+    /// Réglages : petite roue discrète au pied de la colonne.
+    var gearRowH: CGFloat { 34 * s }
+    var gearD: CGFloat { 30 * s }
+
+    // Sessions
     var listW: CGFloat { 292 * s }
     var listRowH: CGFloat { 38 * s }
     var listHeaderH: CGFloat { 26 * s }
     var listPad: CGFloat { 12 * s }
+    /// Rangée de l'anneau des sessions et filet sous elle.
+    var topBlock: CGFloat { sessions ? rowH + 12 * s : 0 }
 
     var colTop: CGFloat { lip + 14 * s }
-    var colH: CGFloat { padV * 2 + CGFloat(max(n, 1)) * rowH }
-    var sessBlock: CGFloat { sessions ? sessD + gearGap : 0 }
+    var colH: CGFloat { padV * 2 + topBlock + CGFloat(max(n, 1)) * rowH + gearRowH }
     var width: CGFloat { max(bubbleW, sessions ? listW : 0) - overlap + colW + 24 * s }
-    var height: CGFloat { colTop + colH + gearGap + sessBlock + gearD + 34 * s }
+    var height: CGFloat { colTop + colH + lip + 20 * s }
     var retractDistance: CGFloat { colW - 14 * s }
 
     func mx(_ x: CGFloat) -> CGFloat { edge == .right ? x : width - x }
@@ -45,25 +48,29 @@ struct EdgeLayout {
     }
 
     // Formes, en repère « bord droit » avant miroir.
+    var colX: CGFloat { width - colW / 2 }
     var columnR: CGRect { CGRect(x: width - colW, y: colTop, width: colW + bleed, height: colH) }
     var lipR: CGRect { CGRect(x: width - lipW, y: colTop - lip, width: lipW + bleed, height: colH + lip * 2) }
-    var gearCenterR: CGPoint { CGPoint(x: width - colW / 2, y: colTop + colH + gearGap + sessBlock + gearD / 2) }
-    var sessCenterR: CGPoint { CGPoint(x: width - colW / 2, y: colTop + colH + gearGap + sessD / 2) }
+    var gearCenterR: CGPoint { CGPoint(x: colX, y: colTop + colH - padV - gearRowH / 2 + 4 * s) }
+    /// Centre de l'anneau des sessions : ancre de la liste et zone de survol.
+    var sessCenterR: CGPoint { CGPoint(x: colX, y: colTop + padV + ringD / 2 + 4 * s) }
+    var sessHitR: CGFloat { ringD / 2 + 8 * s }
+    var dividerY: CGFloat { colTop + padV + rowH + 2 * s }
     /// Lignes que la liste peut montrer dans la hauteur du panneau.
     var maxListRows: Int { max(1, Int((height - 8 * s - listHeaderH - listPad * 2) / listRowH)) }
     func listH(rows: Int) -> CGFloat { listPad * 2 + listHeaderH + CGFloat(max(rows, 1)) * listRowH }
     func listR(rows: Int, progress: Double) -> CGRect {
         let h = listH(rows: rows)
-        let y = min(max(sessCenterR.y - h / 2, 4 * s), height - h - 4 * s)
+        let y = min(max(sessCenterR.y - 40 * s, 4 * s), height - h - 4 * s)
         let w = listW * CGFloat(progress)
         let maxX = width - colW + overlap
         return CGRect(x: maxX - w, y: y, width: w, height: h)
     }
     func ringCenterR(_ i: Int) -> CGPoint {
-        CGPoint(x: width - colW / 2, y: colTop + padV + rowH * CGFloat(i) + ringD / 2 + 4 * s)
+        CGPoint(x: colX, y: colTop + padV + topBlock + rowH * CGFloat(i) + ringD / 2 + 4 * s)
     }
     func bubbleR(row: Double, progress: Double) -> CGRect {
-        let cy = colTop + padV + rowH * CGFloat(row) + ringD / 2 + 4 * s
+        let cy = colTop + padV + topBlock + rowH * CGFloat(row) + ringD / 2 + 4 * s
         let y = min(max(cy - bubbleH / 2, 4 * s), height - bubbleH - 4 * s)
         let w = bubbleW * CGFloat(progress)
         let maxX = width - colW + overlap
@@ -127,11 +134,7 @@ struct GooBackground: View, Animatable {
                 let fill = GraphicsContext.Shading.color(.black)
                 l.fill(Path(roundedRect: L.column, cornerRadius: 30 * L.s), with: fill)
                 l.fill(Path(roundedRect: L.lipRect, cornerRadius: L.lipW), with: fill)
-                let g = L.gearCenter
-                l.fill(Path(ellipseIn: CGRect(x: g.x - L.gearD / 2, y: g.y - L.gearD / 2, width: L.gearD, height: L.gearD)), with: fill)
                 if L.sessions {
-                    let c = L.sessCenter
-                    l.fill(Path(ellipseIn: CGRect(x: c.x - L.sessD / 2, y: c.y - L.sessD / 2, width: L.sessD, height: L.sessD)), with: fill)
                     if listProgress > 0.01 {
                         let b = L.list(rows: listRows, progress: listProgress)
                         l.fill(Path(roundedRect: b, cornerRadius: min(24 * L.s, b.width / 2)), with: fill)
@@ -387,11 +390,13 @@ struct EdgeView: View {
                         removal: .opacity.animation(.easeOut(duration: 0.08))))
             }
 
-            // Pastille des sessions
+            // Sessions : anneau en tête de colonne, filet avant les services
             if L.sessions {
-                SessionBadge(waiting: sessions.waiting.count, working: sessions.workingCount, s: L.s)
-                    .position(L.sessCenter)
-                    .help("Sessions : survoler pour la liste")
+                SessionRingMark(sessions: sessions.sessions, layout: L)
+                    .position(x: L.sessCenter.x, y: L.sessCenter.y + 13 * L.s)
+                Rectangle().fill(Color.white.opacity(0.09))
+                    .frame(width: 36 * L.s, height: 1)
+                    .position(x: L.sessCenter.x, y: L.dividerY)
             }
 
             // Bulle
@@ -438,17 +443,18 @@ struct EdgeView: View {
                 .accessibilityAddTraits(.isButton)
             }
 
-            // Réglages
+            // Réglages : petite roue au pied de la colonne, discrète
             Button(action: openSettings) {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 19 * L.s, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .font(.system(size: 13 * L.s, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.42))
                     .frame(width: L.gearD, height: L.gearD)
                     .contentShape(Circle())
             }
             .buttonStyle(GearStyle())
             .position(L.gearCenter)
             .help("Réglages")
+            .accessibilityLabel("Réglages")
 
             // Repères visibles quand le panneau est rentré
             ForEach(Array(ids.enumerated()), id: \.element) { i, id in
@@ -457,6 +463,14 @@ struct EdgeView: View {
                     .frame(width: 3 * L.s, height: 18 * L.s)
                     .position(x: L.mx(L.width - L.colW + 7 * L.s), y: L.ringCenter(i).y + 13 * L.s)
                     .opacity(panel.retracted ? 1 : 0)
+            }
+            // Panneau rentré : repère orange tant qu'une session t'attend
+            if L.sessions {
+                Capsule()
+                    .fill(SessionInk.waiting)
+                    .frame(width: 3 * L.s, height: 18 * L.s)
+                    .position(x: L.mx(L.width - L.colW + 7 * L.s), y: L.sessCenter.y + 13 * L.s)
+                    .opacity(panel.retracted && !sessions.waiting.isEmpty ? 1 : 0)
             }
         }
         .frame(width: L.width, height: L.height, alignment: .topLeading)

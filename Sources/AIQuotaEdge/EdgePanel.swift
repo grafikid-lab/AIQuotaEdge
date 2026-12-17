@@ -236,7 +236,7 @@ final class EdgePanelController {
         if state.retracted { return false }
         let g = L.gearCenter
         if hypot(p.x - g.x, p.y - g.y) < L.gearD / 2 + 4 * L.s { return false }
-        if L.sessions, hypot(p.x - L.sessCenter.x, p.y - L.sessCenter.y) < L.sessD / 2 + 4 * L.s { return false }
+        if L.sessions, hypot(p.x - L.sessCenter.x, p.y - L.sessCenter.y) < L.sessHitR { return false }
         let edgeX = prefs.edge == .right ? L.width : 0
         let distEdge = abs(p.x - edgeX)
         let inCol = L.column.contains(p) && distEdge <= L.colW
@@ -282,7 +282,7 @@ final class EdgePanelController {
             var inList = false
             if L.sessions {
                 let c = L.sessCenter
-                overBadge = hypot(p.x - c.x, p.y - c.y) < L.sessD / 2 + pad
+                overBadge = hypot(p.x - c.x, p.y - c.y) < L.sessHitR + pad
                 if state.sessionsHovered {
                     inList = L.list(rows: listRows, progress: 1).insetBy(dx: -pad, dy: -pad).contains(p)
                 }

@@ -8,31 +8,6 @@ enum SessionInk {
     static let idle = Color(.sRGB, red: 0.45, green: 0.45, blue: 0.49)
 }
 
-/// Pastille sous les anneaux : nombre de sessions qui t'attendent ; point turquoise si une travaille.
-struct SessionBadge: View {
-    let waiting: Int
-    let working: Int
-    let s: CGFloat
-
-    var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Text("\(waiting)")
-                .font(.system(size: 19 * s, weight: .semibold).monospacedDigit())
-                .foregroundStyle(waiting > 0 ? SessionInk.waiting : inkSecondary)
-                .frame(width: 34 * s, height: 34 * s)
-            if working > 0 {
-                Circle()
-                    .fill(SessionInk.working)
-                    .frame(width: 7 * s, height: 7 * s)
-                    .offset(x: 2 * s, y: 2 * s)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(waiting == 1 ? "1 session t'attend" : "\(waiting) sessions t'attendent")
-        .accessibilityValue(working > 0 ? "\(working) en travail" : "")
-    }
-}
-
 /// Liste des sessions, ouverte au survol de la pastille.
 struct SessionList: View {
     let sessions: [AgentSession]
@@ -172,5 +147,50 @@ struct SessionList: View {
         if t < 3600 { return "\(t / 60) min" }
         if t < 86400 { return "\(t / 3600) h" }
         return "\(t / 86400) j"
+    }
+}
+
+/// Ordre d'affichage des parts et des points : t'attend, travaille, inactive.
+private func phaseColor(_ p: AgentSession.Phase) -> Color {
+    switch p {
+    case .waiting: return SessionInk.waiting
+    case .working: return SessionInk.working
+    case .idle: return Color.white.opacity(0.22)
+    }
+}
+
+/// Anneau des sessions en tête de colonne : segmenté, une part par session ; au centre, le nombre qui t'attend.
+struct SessionRingMark: View {
+    let sessions: [AgentSession]
+    let layout: EdgeLayout
+
+    var body: some View {
+        let L = layout
+        let parts = Array(sessions.prefix(24))
+        let n = max(parts.count, 1)
+        let gap = parts.count > 1 ? min(0.035, 0.4 / Double(n)) : 0
+        let waiting = sessions.filter { $0.phase == .waiting }.count
+        VStack(spacing: 7 * L.s) {
+            ZStack {
+                Circle().stroke(Color.white.opacity(0.06), lineWidth: L.ringStroke)
+                ForEach(Array(parts.enumerated()), id: \.element.id) { i, x in
+                    let a = Double(i) / Double(n)
+                    Circle()
+                        .trim(from: a + gap / 2, to: a + 1 / Double(n) - gap / 2)
+                        .stroke(phaseColor(x.phase), style: StrokeStyle(lineWidth: L.ringStroke, lineCap: .butt))
+                        .rotationEffect(.degrees(-90))
+                }
+                Text("\(waiting)")
+                    .font(.system(size: 21 * L.s, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(waiting > 0 ? SessionInk.waiting : inkSecondary)
+                    .tracking(-0.4 * L.s)
+            }
+            .frame(width: L.ringD - L.ringStroke, height: L.ringD - L.ringStroke)
+            Text(waiting > 0 ? "t'attend\(waiting > 1 ? "ent" : "")" : "\(sessions.count) ouverte\(sessions.count > 1 ? "s" : "")")
+                .font(.system(size: 11.5 * L.s, weight: .semibold))
+                .foregroundStyle(waiting > 0 ? SessionInk.waiting : inkSecondary)
+                .lineLimit(1)
+        }
+        .frame(width: L.colW)
     }
 }

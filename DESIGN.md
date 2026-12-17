@@ -4,14 +4,15 @@ Monde imposé par la capture fournie : une goutte d'encre noire accrochée au bo
 
 ## Matière
 - Encre du panneau : `#090A0A` (sRGB 0.035/0.035/0.04). Pas de bordure, pas de verre.
-- Fusion organique : formes noires fondues par flou (`goo` = 14 pt × échelle) puis seuil alpha 0.5. Toutes les jonctions (colonne / lèvre de bord / bulle / bouton réglages) deviennent des congés concaves. Ne jamais dessiner un congé à la main.
+- Fusion organique : formes noires fondues par flou (`goo` = 14 pt × échelle) puis seuil alpha 0.5. Toutes les jonctions (colonne / lèvre de bord / bulle / liste des sessions) deviennent des congés concaves. Ne jamais dessiner un congé à la main.
 - Ombre : noir 45 %, rayon 18 pt, décalage 10 pt vers le bas, 4 pt vers l'intérieur de l'écran.
 
 ## Géométrie (pt, × échelle)
 - Colonne 88 de large, rayon 30, collée au bord ; lèvre de bord 14 de large qui dépasse de 56 en haut et en bas.
 - Rangée 90 ; anneau 56, trait 5, piste blanc 11 %, arc à bouts ronds partant de midi.
 - Bulle 246 × 124, recouvre la colonne de 34, rayon 28, centrée sur l'anneau survolé. Échelle par défaut 90 %.
-- Bouton réglages : disque 50 sous la colonne, écart 12 (le flou crée le col).
+- Anneau des sessions en tête de colonne (rangée 90), filet blanc 9 % de 36 de large sous lui, puis les services.
+- Réglages : roue 13 pt, blanc 42 %, au pied de la colonne (rangée 34) ; plus de disque séparé.
 
 ## Colors
 Restreinte : encre + blanc + une couleur par service, uniquement sur l'arc et le repère rentré.
@@ -26,8 +27,9 @@ SF Pro système. Pourcentage sous l'anneau 14 semibold chiffres tabulaires ; bul
 - **Anneau** (`UsageRing`) : piste blanc 11 %, arc de la couleur du service, bouts ronds, départ à midi, longueur minimale 1,2 % pour rester visible à 0. Glyphe au centre à 44 % du diamètre, atténué à 35 % si la donnée manque. Sous l'anneau : `…` en lecture, `—` si indisponible.
 - **Bulle** (`DetailBubble`) : en-tête (nom + forfait + icône d'ouverture, le tout cliquable), deux colonnes 5 h / 7 j avec compte à rebours ou « remis à zéro », ligne de coût « ≈ X $ cette semaine » (Cursor : « sur 7 jours », sous le message de limites non lisibles) (« partiel » si un modèle n'a pas de tarif, « Coût non disponible » sinon), pied « Mesuré il y a… » (Antigravity : « Gemini · mesuré… », le groupe suivi passe en pied pour laisser le forfait dans l'en-tête). Le nom ne se tronque jamais. Survol de l'en-tête : nom souligné de la couleur du service, icône pleine, curseur main. Chargement : mêmes colonnes avec « — » atténué, pied « Lecture en cours… », sans saut de mise en page à l'arrivée des données.
 - **Glisser vertical** : prise sur tout le noir de la colonne et la lèvre (hors réglages et bulle), seuil 4 pt, curseur main ouverte au survol et fermée dès le clic, la bulle reste ouverte et suit le panneau, panneau borné à la zone visible de l'écran.
-- **Bouton réglages** : roue `gearshape` 19 pt dans le disque ; pressé : fond blanc 12 %, échelle 0,94.
-- **Repères rentrés** : capsule 3 × 18 de la couleur du service par rangée, visible seulement quand le panneau est rentré dans le bord.
+- **Anneau des sessions** (`SessionRingMark`) : même taille que les anneaux de service, découpé en une part par session ouverte (24 au plus) : orange `#F5A524` t'attend, turquoise `#2DD4BF` travaille, blanc 22 % inactive ; au centre le nombre qui t'attend (21 semibold, orange, gris à 0) ; dessous « t'attendent » en orange, ou « N ouvertes » en gris. Survol : la liste des sessions sort de la colonne comme la bulle (292 de large, lignes de 38 : point d'état, nom, dossier, service, âge). Ces deux couleurs d'état ne servent qu'aux sessions.
+- **Bouton réglages** : roue `gearshape` 13 pt, blanc 42 %, au pied de la colonne ; secondaire, on ne règle pas tous les jours. Pressé : fond blanc 12 %, échelle 0,94.
+- **Repères rentrés** : capsule 3 × 18 de la couleur du service par rangée, et une capsule orange en tête tant qu'une session t'attend ; visibles seulement quand le panneau est rentré dans le bord.
 - **Réglages** : `Form` natif groupé (Services, Ouvrir depuis la bulle, Anneau, Position, Actualisation, Système), apparence système, aucune couleur propre hors les pastilles de service.
 
 ## Mouvement
