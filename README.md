@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="112" alt="Icône d'AI Quota Edge">
+
 # AI Quota Edge
 
 Panneau natif macOS, collé au bord de l'écran, qui affiche d'un coup d'œil la consommation de tes forfaits d'agents de code : Codex (ChatGPT), Claude Code, Antigravity, Copilot et Cursor.
@@ -65,6 +67,7 @@ Les tarifs sont dans `Sources/AIQuotaEdge/Cost.swift` (`Pricing`).
 - Glisser le noir du panneau vers le haut ou le bas : déplace le panneau le long du bord (la bulle ouverte suit ; position gardée, même réglage que « Hauteur »). Un clic sans mouvement épingle toujours la bulle.
 - Clic sur le nom du service (ou l'icône à côté) : ouvre l'app associée (ChatGPT, Claude, Antigravity, github.com/settings/copilot, Cursor par défaut ; modifiable dans les réglages).
 - Roue dentée ou icône de la barre de menus : réglages (bord, hauteur, taille, rentrée auto, couleurs, services, fréquence).
+- `AIQuotaEdge --icon <dossier>` : redessine l'icône en PNG (16 à 1024 px) ; `iconutil` en fait `Resources/AppIcon.icns`.
 - `AIQuotaEdge --promo <sortie.mp4>` : regénère la vidéo de présentation (valeurs de démonstration, ffmpeg requis).
 - `AIQuotaEdge --snapshot <dossier>` : rend le panneau et les réglages en PNG (vérification sans permission d'écran).
 

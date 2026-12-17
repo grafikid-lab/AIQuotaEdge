@@ -12,6 +12,8 @@ swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 Sources/AIQuotaEdge/*.
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+# Icône : Resources/AppIcon.icns, regénérée par « AIQuotaEdge --icon <dossier> » puis iconutil.
+[[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp build/AIQuotaEdge "$APP/Contents/MacOS/AIQuotaEdge"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -22,6 +24,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleDisplayName</key><string>AI Quota Edge</string>
   <key>CFBundleIdentifier</key><string>local.quotaedge</string>
   <key>CFBundleExecutable</key><string>AIQuotaEdge</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
