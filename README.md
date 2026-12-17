@@ -62,14 +62,37 @@ Estimation des tokens consommés depuis le début de la fenêtre hebdomadaire (r
 Les tarifs sont dans [`Resources/prices.json`](Resources/prices.json) (dollars par million de tokens, plus des alias de noms de modèles). L'app livre sa copie et, si « Garder les prix à jour » est actif, télécharge une fois par jour la version publiée ici pour chiffrer les nouveaux modèles sans attendre une version de l'app. Une liste invalide est ignorée. Pour ajouter un modèle : modifier ce fichier, changer `updated`, pousser.
 
 ## Sessions ouvertes
-Un anneau en tête de colonne, découpé en une part par session ouverte, compte au centre les sessions qui **t'attendent** : elles ont fini leur tour depuis moins de 2 h. Parts orange : t'attend ; turquoise : au travail ; grises : inactives. Panneau rentré, un repère orange reste visible tant qu'une session t'attend. Au survol, la liste montre chaque session avec un point d'état (orange : t'attend, turquoise : travaille, cercle vide : inactive), son nom, son dossier et le service. Un clic ouvre la session dans l'app Claude (`claude://code/continue`) ou ChatGPT (`codex://threads/…`) ; une session lancée dans un terminal n'a pas de lien direct. Ouvrir une session qui t'attend la fait passer en inactive.
+Un anneau en tête de colonne, découpé en une part par session ouverte, compte au centre les sessions qui **t'attendent** : elles ont fini leur tour depuis moins de 2 h. Parts orange : t'attend ; turquoise : au travail ; grises : inactives. Panneau rentré, un repère orange reste visible tant qu'une session t'attend. Au survol, la liste montre chaque session avec un point d'état (orange : t'attend, turquoise : travaille, cercle vide : inactive), son nom, son dossier et le service. Chaque ligne nomme le logiciel où tourne la session, reconnu à ses processus parents, et un clic l'y ouvre :
+
+| Logiciel | Un clic ouvre |
+|---|---|
+| App Claude, app ChatGPT | la session (`claude://code/continue`, `codex://threads/…`) |
+| PhpStorm Air (et les autres IDE JetBrains) | l'onglet de la session avec le pont Air, sinon la fenêtre du projet |
+| herdr | le volet de l'agent (`herdr agent focus`), puis le terminal qui affiche herdr |
+| Terminal, iTerm2 | l'onglet de la session (macOS demande une fois l'autorisation de piloter l'app) |
+| Terminal d'un éditeur (PhpStorm, VS Code, Cursor, Zed) | la fenêtre du projet |
+| Autre app (Ghostty, Warp…) | l'app |
+
+Ouvrir une session qui t'attend la fait passer en inactive. Réglages, section « Logiciels » : une case par logiciel déjà vu masque ses sessions ; « Règles personnelles » ouvre `~/Library/Application Support/AIQuotaEdge/hosts.json`, où chacun nomme un logiciel non reconnu et dit comment l'ouvrir :
+
+```json
+{ "hosts": [
+  { "match": "wezterm", "name": "WezTerm" },
+  { "match": "dev.zed.Zed", "name": "Zed", "open": "folder" },
+  { "match": "com.exemple.monapp", "name": "Mon app", "open": "monapp://open?path={folder}" }
+] }
+```
+
+`match` se cherche dans le chemin des processus parents ou l'identifiant de leur app ; `open` vaut `app` (défaut), `folder`, `none`, ou un lien avec `{folder}`, `{session}`, `{name}`. Jamais de commande shell, ni de lien `file:`.
+
+**Pont PhpStorm Air** (réglages, « Installer le pont ») : une app utilisateur Air, `~/.air/apps/ai-quota-edge.yaml` et un script zsh, que PhpStorm fait approuver une fois. Son processus, lancé par l'IDE, écrit la liste des sessions Air (`air-ide session list --json`) toutes les 5 s et ouvre l'onglet demandé (`air-ide session open`). Il donne aussi l'état exact : question en attente, en cours, lue ou non.
 
 Sources, lues en local et en lecture seule (formats internes, non documentés) :
 - Claude Code (CLI, app Claude, éditeurs) : fiches `~/.claude/sessions/<pid>.json` des processus en vie (nom, dossier, état `busy` ou `idle`).
 - Codex : fils récents de `~/.codex/state_5.sqlite` (hors `codex exec` et sous-agents), état tiré du dernier `task_started`, `task_complete` ou `turn_aborted` du journal du fil.
 - Antigravity : conversation la plus récente du dossier de chaque `agy` interactif en cours, et conversations de l'éditeur s'il est ouvert ; au travail si sa base a été écrite dans la dernière minute.
 
-Limites : l'état « bloquée sur une permission » n'est enregistré par aucun outil ; une telle session apparaît « au travail » (Codex : inactive après 15 min sans écriture). Les sessions cloud ne sont pas sur le Mac. Réglage « Masquer les noms et les dossiers » pour les partages d'écran.
+État exact quand un hôte le donne : herdr (`herdr agent list`, dont « permission » quand l'agent attend une autorisation) et le pont Air (« question »). Ailleurs, l'état « bloquée sur une permission » n'est enregistré par aucun outil ; une telle session apparaît « au travail » (Codex : inactive après 15 min sans écriture). Les sessions cloud ne sont pas sur le Mac. Réglage « Masquer les noms et les dossiers » pour les partages d'écran.
 
 ## Usage
 - Survol d'un anneau : bulle de détail (5 h, semaine, coût de la semaine).

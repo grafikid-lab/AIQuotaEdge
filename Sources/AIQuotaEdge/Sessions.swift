@@ -3,9 +3,9 @@ import Foundation
 import SQLite3
 
 /// Une session d'agent ouverte sur ce Mac.
-struct AgentSession: Identifiable, Equatable {
-    enum Phase: Int, Comparable {
-        /// A fini son tour depuis peu : le résultat attend d'être lu ou d'avoir une réponse.
+struct AgentSession: Identifiable, Equatable, Sendable {
+    enum Phase: Int, Comparable, Sendable {
+        /// A fini son tour depuis peu, ou attend une réponse ou une permission.
         case waiting = 0
         case working = 1
         /// Ouverte, rien de récent.
@@ -15,22 +15,24 @@ struct AgentSession: Identifiable, Equatable {
 
     let id: String
     let tool: ProviderID
-    let name: String
+    var name: String
     let folder: String?
-    let phase: Phase
+    var phase: Phase
     /// Dernier changement d'état.
     let since: Date
-    /// Lien qui ouvre cette session dans l'app ; nil pour une session de terminal.
-    let link: URL?
-    /// Ouverte dans un terminal ou un éditeur : pas de lien direct.
-    let where_: String
+    /// Logiciel où tourne la session.
+    var host: SessionHost
+    /// Effet d'un clic.
+    var action: SessionAction
+    /// Ce que la session attend quand l'outil le dit : « permission » ou « question ».
+    var asks: String? = nil
 
     var seenKey: String { "\(id)@\(Int(since.timeIntervalSince1970))" }
-    /// Un clic ouvre cette session (ou l'éditeur Antigravity) ; une session de terminal n'a pas de lien.
-    var canOpen: Bool { link != nil || where_ == "éditeur Antigravity" }
+    var canOpen: Bool { action != .none }
 }
 
-/// Lit, sans rien modifier, les fichiers que Claude Code, Codex et Antigravity tiennent sur ce Mac.
+/// Lit, sans rien modifier, les fichiers que Claude Code, Codex et Antigravity tiennent sur ce Mac,
+/// puis demande à herdr et à PhpStorm Air l'état exact des sessions qu'ils hébergent.
 /// Formats internes non documentés : un format qui change donne une liste vide pour cet outil,
 /// jamais un état inventé.
 enum SessionScanner {
@@ -39,21 +41,138 @@ enum SessionScanner {
     /// Une session sans activité depuis plus longtemps que ça n'est plus listée.
     static let listWindow: TimeInterval = 12 * 3600
 
+    /// Contexte d'un passage : processus, règles, herdr et Air lus une seule fois.
+    struct Context {
+        let procs: ProcTable
+        let resolver: HostResolver
+        let herdrExe: String?
+        let herdr: [HerdrAgent]
+        let airBridged: [AirBridged]
+        var airLocal: [Int32: [AirLocal]] = [:]
+
+        init() {
+            procs = ProcTable.read()
+            resolver = HostResolver(procs: procs, rules: HostRule.load())
+            herdrExe = Herdr.exe(procs)
+            herdr = herdrExe.map(Herdr.agents) ?? []
+            airBridged = AirBridge.sessions()
+        }
+
+        /// Logiciel d'un agent ; `terminal` par défaut.
+        mutating func host(pid: Int32, folder: String?, session: String, name: String) -> (SessionHost, SessionAction, AirLocal?) {
+            guard let f = resolver.resolve(pid: pid, folder: folder, session: session, name: name) else { return (.terminal, .none, nil) }
+            guard let air = f.airHost else { return (f.host, f.action, nil) }
+            if airLocal[air] == nil {
+                airLocal[air] = Air.local(hostExe: procs.exe(air), args: procs.procs[air]?.args ?? [])
+            }
+            let local = airLocal[air]?.first { $0.childPid == pid }
+            if case .air(_, let ide, let project) = f.action {
+                // L'identifiant local d'air-session est celui de l'onglet dans l'IDE (vérifié sur l'index d'Air).
+                return (f.host, .air(resource: local?.localId, ide: ide, project: local?.project ?? project), local)
+            }
+            return (f.host, f.action, local)
+        }
+    }
+
     static func scan(tools: Set<ProviderID>, now: Date = Date()) -> [AgentSession] {
+        var ctx = Context()
         var out: [AgentSession] = []
-        if tools.contains(.claude) { out += claude(now) }
-        if tools.contains(.codex) { out += codex(now) }
-        if tools.contains(.antigravity) { out += antigravity(now) }
+        if tools.contains(.claude) { out += claude(now, &ctx) }
+        if tools.contains(.codex) { out += codex(now, &ctx) }
+        if tools.contains(.antigravity) { out += antigravity(now, &ctx) }
+        out = out.map { enrich($0, ctx) }
+        out += airOnly(tools: tools, known: out, ctx: ctx, now: now)
         return out.sorted { ($0.phase, -$0.since.timeIntervalSince1970) < ($1.phase, -$1.since.timeIntervalSince1970) }
     }
 
+    /// État exact et lien précis venus de herdr ou du pont Air, quand ils connaissent la session.
+    private static func enrich(_ x: AgentSession, _ ctx: Context) -> AgentSession {
+        var x = x
+        let sid = String(x.id.split(separator: ":", maxSplits: 1).last ?? "")
+        let toolName = x.tool == .antigravity ? "agy" : (x.tool == .claude ? "claude" : "codex")
+        if let h = ctx.herdr.first(where: { $0.session == sid })
+            ?? (x.host.id == "herdr" ? ctx.herdr.first(where: { $0.agent == toolName && $0.session == nil && $0.cwd == x.folder }) : nil),
+           let exe = ctx.herdrExe {
+            x.host = SessionHost(id: "herdr", label: "herdr")
+            x.action = .herdr(exe: exe, pane: h.pane, terminal: ctx.resolver.herdrTerminal)
+            if let (p, asks) = herdrPhase(h.status) { x.phase = p; x.asks = asks }
+        }
+        if case .air(_, let ide, let project) = x.action,
+           let b = ctx.airBridged.first(where: { $0.agentSessionId == sid }) {
+            x.action = .air(resource: b.resource, ide: ide, project: b.project ?? project)
+            if let (p, asks) = airPhase(b.activity) { x.phase = p; x.asks = asks }
+            if !b.title.isEmpty, x.name == folderName(x.folder) { x.name = b.title }
+        }
+        return x
+    }
+
+    static func herdrPhase(_ s: String) -> (AgentSession.Phase, String?)? {
+        switch s {
+        case "working": return (.working, nil)
+        case "blocked": return (.waiting, "permission")
+        case "done": return (.waiting, nil)
+        case "idle": return (.idle, nil)
+        default: return nil
+        }
+    }
+
+    static func airPhase(_ s: String) -> (AgentSession.Phase, String?)? {
+        switch s {
+        case "PROCESSING", "REVIEWING": return (.working, nil)
+        case "NEEDS_INPUT": return (.waiting, "question")
+        case "UNREAD": return (.waiting, nil)
+        case "READY", "DRAFT": return (.idle, nil)
+        default: return nil
+        }
+    }
+
+    /// Sessions Air que le pont voit sans processus local (Codex par ACP, par exemple).
+    private static func airOnly(tools: Set<ProviderID>, known: [AgentSession], ctx: Context, now: Date) -> [AgentSession] {
+        let ids = Set(known.map { String($0.id.split(separator: ":", maxSplits: 1).last ?? "") })
+        let ide = NSWorkspace.shared.runningApplications.first { ($0.bundleIdentifier ?? "").hasPrefix("com.jetbrains.") }?.bundleURL
+        let label = "\(ide?.deletingPathExtension().lastPathComponent ?? "JetBrains") Air"
+        return ctx.airBridged.compactMap { b in
+            guard ["PROCESSING", "REVIEWING", "NEEDS_INPUT", "UNREAD"].contains(b.activity),
+                  let mod = b.modified, now.timeIntervalSince(mod) < listWindow,
+                  !ids.contains(b.agentSessionId ?? b.resource) else { return nil }
+            let tool: ProviderID
+            switch b.provider.lowercased() {
+            case let p where p.contains("claude"): tool = .claude
+            case let p where p.contains("codex"): tool = .codex
+            default: return nil
+            }
+            guard tools.contains(tool), let (phase, asks) = airPhase(b.activity) else { return nil }
+            return AgentSession(id: "air:\(b.resource)", tool: tool,
+                                name: b.title.isEmpty ? (folderName(b.project) ?? "Session Air") : String(b.title.prefix(80)),
+                                folder: b.project, phase: phase, since: mod,
+                                host: SessionHost(id: "air", label: label),
+                                action: .air(resource: b.resource, ide: ide, project: b.project), asks: asks)
+        }
+    }
+
     private static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
+
+    /// Diagnostic : effet d'un clic, en clair.
+    static func describe(_ a: SessionAction) -> String {
+        switch a {
+        case .none: return "pas d'ouverture"
+        case .url(let u): return "lien \(u.scheme ?? "")://"
+        case .activate(let app): return "app \(app.deletingPathExtension().lastPathComponent)"
+        case .openFolder(let app, _): return "dossier dans \(app.deletingPathExtension().lastPathComponent)"
+        case .terminalTab(_, _, let tty): return "onglet \(tty)"
+        case .herdr(_, let pane, _): return "volet herdr \(pane)"
+        case .air(let r, let ide, _):
+            let app = ide?.deletingPathExtension().lastPathComponent ?? "?"
+            return r != nil && AirBridge.isAlive ? "onglet Air dans \(app)" : "projet dans \(app)"
+        case .service(let id): return "app \(id.name)"
+        }
+    }
 
     // MARK: Claude Code
 
     /// `~/.claude/sessions/<pid>.json` : une fiche par session interactive, tenue par Claude Code
     /// (CLI, app Claude, PhpStorm), avec nom, dossier et état `busy` ou `idle`.
-    private static func claude(_ now: Date) -> [AgentSession] {
+    private static func claude(_ now: Date, _ ctx: inout Context) -> [AgentSession] {
         let dir = home.appendingPathComponent(".claude/sessions")
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         var out: [AgentSession] = []
@@ -76,16 +195,22 @@ enum SessionScanner {
             default: continue
             }
             let cwd = d["cwd"] as? String
-            let host = d["hostSessionId"] as? String
-            var link: URL?
-            if let host, host.range(of: #"^local_[A-Za-z0-9-]{1,64}$"#, options: .regularExpression) != nil {
-                link = URL(string: "claude://code/continue?session=\(host)")
-            }
-            let entry = d["entrypoint"] as? String ?? ""
             let name = (d["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? folderName(cwd) ?? "Session"
+            let host: SessionHost
+            let action: SessionAction
+            if (d["entrypoint"] as? String) == "claude-desktop" {
+                host = .claudeApp
+                if let h = d["hostSessionId"] as? String, h.range(of: #"^local_[A-Za-z0-9-]{1,64}$"#, options: .regularExpression) != nil,
+                   let u = URL(string: "claude://code/continue?session=\(h)") {
+                    action = .url(u)
+                } else {
+                    action = .none
+                }
+            } else {
+                (host, action, _) = ctx.host(pid: Int32(pid), folder: cwd, session: sid, name: name)
+            }
             out.append(AgentSession(id: "claude:\(sid)", tool: .claude, name: name, folder: cwd,
-                                    phase: phase, since: changed, link: link,
-                                    where_: entry == "claude-desktop" ? "app Claude" : "terminal"))
+                                    phase: phase, since: changed, host: host, action: action))
         }
         return out
     }
@@ -94,13 +219,21 @@ enum SessionScanner {
 
     /// Fils récents de `~/.codex/state_5.sqlite` (app ChatGPT, CLI, éditeurs), hors `codex exec`
     /// et sous-agents ; l'état vient du dernier événement de tour du journal du fil.
-    private static func codex(_ now: Date) -> [AgentSession] {
+    private static func codex(_ now: Date, _ ctx: inout Context) -> [AgentSession] {
         let db = home.appendingPathComponent(".codex/state_5.sqlite").path
         let since = Int(now.addingTimeInterval(-listWindow).timeIntervalSince1970)
         let sql = """
             select id, rollout_path, cwd, coalesce(nullif(name,''), title), source, coalesce(originator,''), updated_at
             from threads where archived = 0 and updated_at > \(since) order by updated_at desc limit 30
             """
+        // Codex interactifs en cours, par dossier : leur logiciel hôte se lit dans leurs parents.
+        var codexByFolder: [String: Int32] = [:]
+        for pid in ctx.procs.pids(named: "codex") {
+            let args = ctx.procs.procs[pid]?.args ?? []
+            guard !args.contains(where: { ["app-server", "exec", "mcp-server", "daemon", "proto"].contains($0) }),
+                  let cwd = ProcTable.cwd(pid) else { continue }
+            codexByFolder[cwd] = pid
+        }
         var out: [AgentSession] = []
         for r in query(db, sql, columns: 7) {
             let source = r[4]
@@ -120,14 +253,21 @@ enum SessionScanner {
                 phase = .idle
             }
             let title = r[3].split(separator: "\n").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+            let name = title.isEmpty ? (folderName(r[2]) ?? "Fil Codex") : String(title.prefix(80))
             let originator = r[5].lowercased()
-            let inApp = originator.contains("desktop")
-            let place = inApp ? "app ChatGPT" : (originator.contains("tui") || source == "cli" ? "terminal" : "éditeur")
-            out.append(AgentSession(id: "codex:\(r[0])", tool: .codex,
-                                    name: title.isEmpty ? (folderName(r[2]) ?? "Fil Codex") : String(title.prefix(80)),
-                                    folder: r[2], phase: phase, since: when,
-                                    link: inApp ? URL(string: "codex://threads/\(r[0])") : nil,
-                                    where_: place))
+            var host: SessionHost
+            var action: SessionAction = .none
+            if originator.contains("desktop") {
+                host = .chatGPTApp
+                action = URL(string: "codex://threads/\(r[0])").map(SessionAction.url) ?? .none
+            } else {
+                host = originator.contains("tui") || source == "cli" ? .terminal : .editor
+                if let pid = codexByFolder.removeValue(forKey: r[2]) {
+                    (host, action, _) = ctx.host(pid: pid, folder: r[2], session: r[0], name: name)
+                }
+            }
+            out.append(AgentSession(id: "codex:\(r[0])", tool: .codex, name: name,
+                                    folder: r[2], phase: phase, since: when, host: host, action: action))
         }
         return out
     }
@@ -155,9 +295,10 @@ enum SessionScanner {
     /// Conversations de la CLI `agy` et de l'éditeur. Une conversation compte comme ouverte
     /// si un `agy` interactif tourne dans son dossier (CLI) ou si l'éditeur tourne.
     /// En travail si sa base a été écrite il y a moins d'une minute.
-    private static func antigravity(_ now: Date) -> [AgentSession] {
+    private static func antigravity(_ now: Date, _ ctx: inout Context) -> [AgentSession] {
         let gemini = home.appendingPathComponent(".gemini")
-        let agyDirs = Set(interactiveAgyFolders())
+        let agyPids = interactiveAgy(ctx.procs)
+        let agyDirs = Set(agyPids.values)
         let editorRunning = NSWorkspace.shared.runningApplications.contains { $0.bundleURL?.lastPathComponent == "Antigravity.app" }
         var out: [AgentSession] = []
         for (sub, isEditor) in [("antigravity-cli/conversations", false), ("antigravity/conversations", true)] {
@@ -181,10 +322,15 @@ enum SessionScanner {
                 let info = conversationInfo(url)
                 let age = now.timeIntervalSince(mod)
                 let phase: AgentSession.Phase = age < 60 ? .working : (age < waitingWindow ? .waiting : .idle)
-                out.append(AgentSession(id: "agy:\(url.deletingPathExtension().lastPathComponent)", tool: .antigravity,
-                                        name: info.title ?? folderName(info.folder) ?? "Conversation",
-                                        folder: info.folder, phase: phase, since: mod,
-                                        link: nil, where_: isEditor ? "éditeur Antigravity" : "terminal"))
+                let sid = url.deletingPathExtension().lastPathComponent
+                let name = info.title ?? folderName(info.folder) ?? "Conversation"
+                var host = isEditor ? SessionHost.antigravityEditor : .terminal
+                var action: SessionAction = isEditor ? .service(.antigravity) : .none
+                if !isEditor, let pid = agyPids.first(where: { $0.value == info.folder })?.key {
+                    (host, action, _) = ctx.host(pid: pid, folder: info.folder, session: sid, name: name)
+                }
+                out.append(AgentSession(id: "agy:\(sid)", tool: .antigravity, name: name,
+                                        folder: info.folder, phase: phase, since: mod, host: host, action: action))
             }
         }
         return out
@@ -214,37 +360,18 @@ enum SessionScanner {
         return (title, folder)
     }
 
-    /// Dossiers des `agy` interactifs en cours (hors `-p`, `--print`, `--prompt`).
-    private static func interactiveAgyFolders() -> [String] {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/ps")
-        p.arguments = ["-axo", "pid=,args="]
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return [] }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        var out: [String] = []
-        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-            let parts = line.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1)
-            guard parts.count == 2, let pid = Int32(parts[0]) else { continue }
-            let args = parts[1].split(separator: " ").map(String.init)
-            guard let exe = args.first, ["agy", "antigravity"].contains((exe as NSString).lastPathComponent),
-                  !args.contains(where: { ["-p", "--print", "--prompt", "-i"].contains($0) || ["acp", "usage", "conversations", "models", "mcp", "login", "logout", "update", "install", "plugin", "plugins", "agent", "agents", "changelog", "help", "mic-serve", "remote-control"].contains($0) }),
-                  let cwd = cwdOf(pid) else { continue }
-            out.append(cwd)
+    /// `agy` interactifs en cours et leur dossier (hors `-p`, `--print`, `--prompt` et sous-commandes).
+    private static func interactiveAgy(_ procs: ProcTable) -> [Int32: String] {
+        let skip: Set<String> = ["-p", "--print", "--prompt", "-i", "acp", "usage", "conversations", "models", "mcp", "login",
+                                 "logout", "update", "install", "plugin", "plugins", "agent", "agents", "changelog", "help",
+                                 "mic-serve", "remote-control"]
+        var out: [Int32: String] = [:]
+        for pid in procs.pids(named: "agy") + procs.pids(named: "antigravity") {
+            guard let args = procs.procs[pid]?.args, !args.dropFirst().contains(where: skip.contains),
+                  let cwd = ProcTable.cwd(pid) else { continue }
+            out[pid] = cwd
         }
         return out
-    }
-
-    private static func cwdOf(_ pid: Int32) -> String? {
-        var info = proc_vnodepathinfo()
-        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
-        return withUnsafePointer(to: &info.pvi_cdir.vip_path) {
-            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
-        }
     }
 
     // MARK: Outils
@@ -347,23 +474,22 @@ final class SessionStore: ObservableObject {
                 let s = SessionStore.shared
                 s.running = false
                 s.seen = s.seen.filter { k in found.contains { $0.seenKey == k } }
-                s.sessions = found.map { x in
-                    guard x.phase == .waiting, s.seen.contains(x.seenKey) else { return x }
-                    return AgentSession(id: x.id, tool: x.tool, name: x.name, folder: x.folder, phase: .idle,
-                                        since: x.since, link: x.link, where_: x.where_)
+                Prefs.shared.noteHosts(found.map(\.host))
+                let hidden = Prefs.shared.hiddenHosts
+                s.sessions = found.filter { !hidden.contains($0.host.id) }.map { x in
+                    guard x.phase == .waiting, x.asks == nil, s.seen.contains(x.seenKey) else { return x }
+                    var y = x
+                    y.phase = .idle
+                    return y
                 }.sorted { ($0.phase, -$0.since.timeIntervalSince1970) < ($1.phase, -$1.since.timeIntervalSince1970) }
             }
         }
     }
 
-    /// Ouvre la session dans son app, sinon l'app du service ; une session « t'attend » devient vue.
+    /// Ouvre la session dans son logiciel ; une session « t'attend » devient vue.
     func open(_ x: AgentSession) {
         if x.phase == .waiting { seen.insert(x.seenKey) }
-        if let link = x.link {
-            NSWorkspace.shared.open(link)
-        } else if x.canOpen {
-            Prefs.shared.open(x.tool)
-        }
+        SessionOpener.perform(x.action)
         refresh()
     }
 

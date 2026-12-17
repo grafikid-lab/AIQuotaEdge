@@ -29,6 +29,10 @@ final class Prefs: ObservableObject {
     @Published var showSessions: Bool { didSet { d.set(showSessions, forKey: "showSessions") } }
     /// Liste des sessions sans noms ni dossiers (partage d'écran).
     @Published var hideSessionNames: Bool { didSet { d.set(hideSessionNames, forKey: "hideSessionNames") } }
+    /// Logiciels dont les sessions ne sont pas listées (identifiants de `SessionHost`).
+    @Published var hiddenHosts: Set<String> { didSet { d.set(Array(hiddenHosts), forKey: "hiddenHosts") } }
+    /// Logiciels déjà vus, par identifiant : ce sont eux que les réglages proposent de masquer.
+    @Published private(set) var knownHosts: [String: String] { didSet { d.set(knownHosts, forKey: "knownHosts") } }
 
     private init() {
         edge = DockEdge(rawValue: d.string(forKey: "edge") ?? "") ?? .right
@@ -43,6 +47,8 @@ final class Prefs: ObservableObject {
         antigravityGradient = d.object(forKey: "antigravityGradient") as? Bool ?? true
         showSessions = d.object(forKey: "showSessions") as? Bool ?? true
         hideSessionNames = d.object(forKey: "hideSessionNames") as? Bool ?? false
+        hiddenHosts = Set(d.stringArray(forKey: "hiddenHosts") ?? [])
+        knownHosts = d.dictionary(forKey: "knownHosts") as? [String: String] ?? [:]
         let e = d.dictionary(forKey: "enabled") ?? [:]
         let c = d.dictionary(forKey: "colors") ?? [:]
         let p = d.dictionary(forKey: "plans") ?? [:]
@@ -56,6 +62,16 @@ final class Prefs: ObservableObject {
             op[id] = o[id.rawValue] as? String ?? id.defaultOpenTarget
         }
         enabled = en; colors = co; plans = pl; openTargets = op
+    }
+
+    func noteHosts(_ hosts: [SessionHost]) {
+        var k = knownHosts
+        for h in hosts where k[h.id] != h.label { k[h.id] = h.label }
+        if k != knownHosts { knownHosts = k }
+    }
+
+    func setHost(_ id: String, visible: Bool) {
+        if visible { hiddenHosts.remove(id) } else { hiddenHosts.insert(id) }
     }
 
     private func save(_ dict: [ProviderID: Any], _ key: String) {

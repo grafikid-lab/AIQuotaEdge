@@ -104,12 +104,12 @@ struct SessionList: View {
                     if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
                 }
                 .onDisappear { if hoveredRow == x.id { NSCursor.pop(); onRowHover(nil) } }
-                .help("Ouvrir dans \(x.link == nil ? "l'éditeur Antigravity" : x.where_)")
+                .help("Ouvrir dans \(x.host.label)")
                 .accessibilityLabel("\(x.name), \(phaseText(x)), \(x.tool.name)")
                 .accessibilityHint("Ouvre la session")
         } else {
             content
-                .help("Ouverte dans un \(x.where_) : pas de lien direct vers cette session.")
+                .help("Ouverte dans \(x.host.label) : pas de lien direct vers cette session.")
                 .accessibilityElement(children: .combine)
         }
     }
@@ -127,7 +127,7 @@ struct SessionList: View {
 
     private func phaseText(_ x: AgentSession) -> String {
         switch x.phase {
-        case .waiting: return Self.short(x.since)
+        case .waiting: return x.asks ?? Self.short(x.since)
         case .working: return "travaille"
         case .idle: return Self.short(x.since)
         }
@@ -136,7 +136,7 @@ struct SessionList: View {
     private func detail(_ x: AgentSession) -> String {
         var parts = [x.tool.name]
         if !hideNames, let f = SessionScanner.folderName(x.folder) { parts.append(f) }
-        if !x.canOpen { parts.append(x.where_) }
+        parts.append(x.host.label)
         return parts.joined(separator: " · ")
     }
 

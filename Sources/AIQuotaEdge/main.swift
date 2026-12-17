@@ -42,6 +42,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        if let i = args.firstIndex(of: "--air-bridge") {
+            // Pont PhpStorm Air : install, remove ou status.
+            let verb = i + 1 < args.count ? args[i + 1] : "status"
+            switch verb {
+            case "install": do { try AirBridge.install(); print("Pont installé : \(AirBridge.appFile.path)") } catch { print("Échec : \(error)") }
+            case "remove": AirBridge.uninstall(); print("Pont retiré.")
+            default: print("installé : \(AirBridge.isInstalled) · actif : \(AirBridge.isAlive) · sessions vues : \(AirBridge.sessions().count)")
+            }
+            NSApp.terminate(nil)
+            return
+        }
         if args.contains("--sessions") {
             // Diagnostic : liste les sessions vues par la pastille.
             Task.detached {
@@ -49,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let all = SessionScanner.scan(tools: [.claude, .codex, .antigravity])
                 let label: [AgentSession.Phase: String] = [.waiting: "t'attend", .working: "travaille", .idle: "inactive"]
                 for s in all {
-                    print("\(label[s.phase] ?? "?") · \(s.tool.name) · \(s.name.prefix(40)) · \(SessionScanner.folderName(s.folder) ?? "-") · \(s.where_) · \(Fmt.age(of: s.since))\(s.link == nil ? "" : " · lien")")
+                    print("\(label[s.phase] ?? "?") · \(s.tool.name) · \(s.name.prefix(40)) · \(SessionScanner.folderName(s.folder) ?? "-") · \(s.host.label) · \(Fmt.age(of: s.since))\(s.asks.map { " · " + $0 } ?? "") · \(SessionScanner.describe(s.action))")
                 }
                 print("\(all.count) sessions lues en \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
                 await MainActor.run { NSApp.terminate(nil) }
