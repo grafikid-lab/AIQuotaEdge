@@ -19,6 +19,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        if args.contains("--limits") {
+            // Diagnostic : lit les limites en direct et les affiche.
+            Task.detached {
+                for (name, r) in [("Claude Code", LiveLimits.shared.claude(force: true)), ("Codex", LiveLimits.shared.codex(force: true))] {
+                    if let u = r.0 {
+                        let w = [u.short, u.long].compactMap { $0 }.map { "\($0.label) \(Int($0.usedPercent.rounded())) %" }
+                        print("\(name) (\(u.plan ?? "?")) : \(w.joined(separator: ", "))")
+                    } else {
+                        print("\(name) : \(r.1?.message(name) ?? "aucune donnée")")
+                    }
+                }
+                let week = Date().addingTimeInterval(-7 * 86400)
+                for (name, c) in [("Claude Code", ClaudeCostScanner.shared.estimate(since: week)),
+                                  ("Codex", CodexCostScanner.shared.estimate(since: week)),
+                                  ("Cursor", CursorCostScanner.shared.estimate(since: week))] {
+                    let missing = c.unpriced.isEmpty ? "" : " (sans tarif : \(c.unpriced.sorted().joined(separator: ", ")))"
+                    print("Coût \(name) sur 7 jours : \(Fmt.dollars(c.dollars))\(missing)")
+                }
+                await MainActor.run { NSApp.terminate(nil) }
+            }
+            return
+        }
         if args.contains("--update") {
             // Mise à jour en ligne de commande : vérifie, installe si une version plus récente existe.
             Task { @MainActor in
@@ -54,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UsageStore.shared.refresh(force: true)
         buildStatusItem()
         Updater.shared.start()
+        PriceList.shared.start()
         if CommandLine.arguments.contains("--settings") { openSettings() }
     }
 
@@ -114,6 +137,9 @@ extension AppDelegate: NSMenuDelegate {
         }
     }
 }
+
+// Un outil interrogé (claude, codex) qui se ferme avant notre écriture ne doit pas tuer l'app.
+signal(SIGPIPE, SIG_IGN)
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared

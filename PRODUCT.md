@@ -20,15 +20,15 @@ Afficher en permanence, en bord d'écran, la part consommée de chaque forfait s
 
 ## Positioning
 
-Lit les quotas là où les outils les écrivent déjà sur la machine (journaux Codex, journal de quota du statusline Claude Code) plutôt que de demander des clés API.
+Demande les quotas aux CLI officielles, qui gèrent leur propre connexion (Claude Code, Codex), ou les lit là où les outils les écrivent sur la machine, plutôt que de demander des clés API.
 
 ## Operating Context
 
-- Codex : `~/.codex/sessions/**/*.jsonl`, événements `token_count` avec `rate_limits.primary` (300 min) et `secondary` (10080 min), `used_percent`, `resets_at`.
-- Claude Code : `~/.claude/quota.log`, écrit par `~/.claude/statusline.sh` (TSV : timestamp, five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at). Mis à jour seulement quand Claude Code tourne.
+- Codex : `codex app-server`, `account/rateLimits/read` (`primary` 300 min, `secondary` 10080 min, `usedPercent`, `resetsAt`) ; secours : `~/.codex/sessions/**/*.jsonl`, événements `token_count`.
+- Claude Code : `claude --print --input-format stream-json …`, requête de contrôle `get_usage` (`rate_limits.five_hour` / `seven_day` : `utilization`, `resets_at`). Secours : `~/Library/Application Support/Claude/plan-usage-history.json` (app Claude, sans remise à zéro), puis `~/.claude/quota.log` (script statusline).
 - Antigravity : `agy usage --json`, la CLI s'authentifie elle-même.
 - Copilot : `gh api /copilot_internal/user` (API interne de GitHub, peut changer), `gh` s'authentifie lui-même.
-- Cursor : forfait seul, aucune consommation lisible en local.
+- Cursor : forfait (`state.vscdb`) et coût sur 7 jours (transcriptions qui notent leurs tokens) ; limites non lisibles.
 
 ## Capabilities and Constraints
 

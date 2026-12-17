@@ -141,7 +141,7 @@ final class EdgePanelController {
 
     // MARK: Glisser vertical
 
-    /// Seuil avant de déplacer : en dessous, le clic reste un clic (épingler l'anneau).
+    /// Seuil avant de déplacer : en dessous, le clic reste un clic (ouvrir l'app de l'anneau).
     private var dragThreshold: CGFloat { 4 }
 
     /// Renvoie faux pour avaler l'événement (le glisser ne doit pas atteindre SwiftUI).
@@ -173,7 +173,7 @@ final class EdgePanelController {
         case .leftMouseUp:
             let grabbed = dragStart != nil
             dragStart = nil
-            if grabbed { setHand(isDragHandle(localMouse()) ? .openHand : nil) }
+            if grabbed { setHand(hoverCursor(localMouse())) }
             guard state.dragging else { return true }
             state.dragging = false
             // Le relâchement passe encore par SwiftUI : on neutralise le tap qui suit.
@@ -204,6 +204,22 @@ final class EdgePanelController {
 
     /// Zone de prise : tout le noir de la colonne (anneaux compris) et la lèvre de bord,
     /// hors bouton réglages et bulle.
+    /// Anneau sous le pointeur : un clic ouvre l'app du service.
+    private func isOverRing(_ p: CGPoint) -> Bool {
+        let L = layout
+        guard !state.retracted else { return false }
+        return prefs.activeProviders.indices.contains { i in
+            let c = L.ringCenter(i)
+            return hypot(p.x - c.x, p.y - c.y) < L.ringD / 2 + 6 * L.s
+        }
+    }
+
+    /// Main pointée sur un anneau (clic = ouvrir l'app), main ouverte sur le reste du noir (glisser).
+    private func hoverCursor(_ p: CGPoint) -> NSCursor? {
+        if isOverRing(p) { return .pointingHand }
+        return isDragHandle(p) ? .openHand : nil
+    }
+
     private func isDragHandle(_ p: CGPoint) -> Bool {
         let L = layout
         if state.retracted { return false }
@@ -260,9 +276,9 @@ final class EdgePanelController {
         }
 
         panel.ignoresMouseEvents = !inside
-        // Main ouverte sur la zone de prise ; le bouton d'ouverture de la bulle garde sa main pointée.
+        // Main pointée sur les anneaux, ouverte sur la zone de prise ; le bouton de la bulle garde la sienne.
         if !state.openHover {
-            setHand(inside && isDragHandle(p) ? .openHand : nil)
+            setHand(inside ? hoverCursor(p) : nil)
         }
 
         if inside {
@@ -277,7 +293,7 @@ final class EdgePanelController {
                 guard let self else { return }
                 self.state.hovered = nil
                 self.leaveWork = nil
-                if self.prefs.autoRetract && self.state.pinned == nil {
+                if self.prefs.autoRetract {
                     let r = DispatchWorkItem { [weak self] in self?.state.retracted = true }
                     self.retractWork = r
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: r)

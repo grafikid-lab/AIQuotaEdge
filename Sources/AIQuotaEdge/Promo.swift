@@ -307,10 +307,10 @@ private struct PromoPanel: View {
             DetailBubble(id: shown, state: P.states[shown] ?? .loading,
                          plan: P.plans[shown] ?? "",
                          detail: shown == .antigravity ? "Gemini" : nil,
-                         pinned: false, color: shown == .antigravity ? Color(hex: "#4285F4") : Color(hex: shown.defaultColorHex),
+                         color: shown == .antigravity ? Color(hex: "#4285F4") : Color(hex: shown.defaultColorHex),
                          cost: P.costs[shown], openName: shown.name, s: L.s,
                          openHover: hover && shown == .antigravity,
-                         onPin: {}, onOpen: {}, onOpenHover: { _ in })
+                         onOpen: {}, onOpenHover: { _ in })
                 .frame(width: L.bubbleW - L.overlap, height: L.bubbleH, alignment: .topLeading)
                 .offset(x: b.minX, y: b.minY)
                 .opacity(P.textOpacity(t))

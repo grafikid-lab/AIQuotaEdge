@@ -93,6 +93,6 @@ enum CursorProvider {
            let v = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
             plan = v.prefix(1).uppercased() + v.dropFirst()
         }
-        return .init(state: .unavailable("Consommation non lisible : Cursor ne l'enregistre pas sur ce Mac."), plan: plan)
+        return .init(state: .unavailable("Limites non lisibles : Cursor ne les enregistre pas sur ce Mac."), plan: plan)
     }
 }

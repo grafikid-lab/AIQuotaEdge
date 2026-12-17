@@ -7,6 +7,7 @@ struct SettingsView: View {
     @ObservedObject var store: UsageStore
     @ObservedObject var login = LoginItem.shared
     @ObservedObject var updater = Updater.shared
+    @ObservedObject var prices = PriceList.shared
 
     var body: some View {
         Form {
@@ -118,6 +119,14 @@ struct SettingsView: View {
                 }
                 Toggle("Rechercher automatiquement chaque jour", isOn: $updater.autoCheck)
                 UpdateStatusRow(updater: updater)
+                Toggle(isOn: $prices.keepUpdated) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Garder les prix à jour")
+                        Text("Télécharge une fois par jour la liste publique des tarifs API depuis GitHub, pour chiffrer les nouveaux modèles sans attendre une version de l'app. Rien sur ton usage n'est envoyé. Liste du \(prices.updated.isEmpty ? "—" : prices.updated).")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
 
             Section("Système") {

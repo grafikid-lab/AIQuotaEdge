@@ -59,18 +59,17 @@ struct EdgeLayout {
     var retractSign: CGFloat { edge == .right ? 1 : -1 }
 }
 
-/// État d'interaction du panneau (survol, épinglage, rétraction).
+/// État d'interaction du panneau (survol, rétraction, glisser).
 @MainActor
 final class PanelState: ObservableObject {
     @Published var hovered: ProviderID?
-    @Published var pinned: ProviderID?
     @Published var retracted = false
     @Published var openHover = false
     /// Glisser vertical en cours : la bulle reste ouverte et suit le panneau.
     @Published var dragging = false
-    /// Vrai juste après un glisser, pour que le relâchement n'épingle pas l'anneau.
+    /// Vrai juste après un glisser, pour que le relâchement n'ouvre pas l'app de l'anneau.
     var suppressTap = false
-    var shown: ProviderID? { pinned ?? hovered }
+    var shown: ProviderID? { hovered }
 }
 
 let panelInk = Color(.sRGB, red: 0.035, green: 0.035, blue: 0.04)
@@ -153,13 +152,11 @@ struct DetailBubble: View {
     let plan: String
     /// Précision affichée en pied de bulle (groupe de modèles suivi pour Antigravity).
     let detail: String?
-    let pinned: Bool
     let color: Color
     let cost: CostEstimate?
     let openName: String
     let s: CGFloat
     let openHover: Bool
-    let onPin: () -> Void
     let onOpen: () -> Void
     let onOpenHover: (Bool) -> Void
 
@@ -184,6 +181,9 @@ struct DetailBubble: View {
                     .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 8 * s)
+                if id == .cursor, cost != nil {
+                    costLine.padding(.top, 9 * s)
+                }
             case .ok(let u):
                 HStack(alignment: .top, spacing: 0) {
                     if let w = u.short { stat(w).frame(maxWidth: .infinity, alignment: .leading) }
@@ -239,17 +239,8 @@ struct DetailBubble: View {
             .help("Ouvrir \(openName)")
             .accessibilityLabel("Ouvrir \(openName)")
             Spacer(minLength: 4 * s)
-            Button(action: onPin) {
-                Image(systemName: pinned ? "pin.fill" : "pin")
-                    .font(.system(size: 11 * s, weight: .semibold))
-                    .foregroundStyle(pinned ? color : inkSecondary)
-                    .rotationEffect(.degrees(pinned ? 0 : 30))
-                    .frame(width: 20 * s, height: 20 * s)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(pinned ? "Détacher la bulle" : "Garder la bulle ouverte")
         }
+        .frame(height: 20 * s)
     }
 
     private func stat(_ w: QuotaWindow) -> some View {
@@ -272,7 +263,7 @@ struct DetailBubble: View {
                 Text("≈ \(Fmt.dollars(c.dollars))")
                     .font(.system(size: 13 * s, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.white)
-                Text(c.unpriced.isEmpty ? "cette semaine" : "cette semaine, partiel")
+                Text((id == .cursor ? "sur 7 jours" : "cette semaine") + (c.unpriced.isEmpty ? "" : ", partiel"))
                     .font(.system(size: 10 * s, weight: .medium))
                     .foregroundStyle(inkSecondary)
             } else {
@@ -348,10 +339,9 @@ struct EdgeView: View {
                 DetailBubble(id: id, state: store.state(id),
                              plan: store.plan(id),
                              detail: id == .antigravity ? store.state(id).usage?.plan : nil,
-                             pinned: panel.pinned == id, color: prefs.color(id),
+                             color: prefs.color(id),
                              cost: store.costs[id], openName: prefs.openTargetName(id), s: L.s,
                              openHover: panel.openHover,
-                             onPin: { panel.pinned = panel.pinned == id ? nil : id },
                              onOpen: { prefs.open(id) },
                              onOpenHover: { panel.openHover = $0 })
                     .frame(width: L.bubbleW - L.overlap, height: L.bubbleH, alignment: .topLeading)
@@ -378,11 +368,12 @@ struct EdgeView: View {
                 .contentShape(Rectangle())
                 .onTapGesture {
                     guard !panel.suppressTap else { return }
-                    panel.pinned = panel.pinned == id ? nil : id
+                    prefs.open(id)
                 }
                 .position(x: c.x, y: c.y + 13 * L.s)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(id.name) : \(label(st, pct)) utilisés")
+                .accessibilityHint("Ouvre \(prefs.openTargetName(id))")
                 .accessibilityAddTraits(.isButton)
             }
 

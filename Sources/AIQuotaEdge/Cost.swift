@@ -1,36 +1,5 @@
 import Foundation
 
-/// Tarif API en dollars par million de tokens.
-struct Price {
-    var input: Double
-    var output: Double
-    var cacheRead: Double
-    var cacheWrite5m: Double
-    var cacheWrite1h: Double
-}
-
-/// Tarifs publics vérifiés (voir README, section Coût). Un modèle absent n'est pas compté :
-/// il apparaît dans `unpriced` pour que l'écart reste visible.
-enum Pricing {
-    static let claude: [String: Price] = [
-        // $/MTok : entrée, sortie, lecture cache, écriture cache 5 min (1,25x), 1 h (2x)
-        "claude-fable-5-2": Price(input: 8, output: 40, cacheRead: 0.20, cacheWrite5m: 10, cacheWrite1h: 16),
-        "claude-opus-5-5": Price(input: 4, output: 20, cacheRead: 0.20, cacheWrite5m: 5, cacheWrite1h: 8),
-        "claude-opus-5": Price(input: 5, output: 25, cacheRead: 0.50, cacheWrite5m: 6.25, cacheWrite1h: 10),
-        "claude-sonnet-5-5": Price(input: 2, output: 10, cacheRead: 0.10, cacheWrite5m: 2.5, cacheWrite1h: 4),
-        // Haiku 5.5 : tarif des prompts jusqu'à 100K tokens (au-delà 0,50 / 2,50)
-        "claude-haiku-5-5": Price(input: 0.10, output: 0.50, cacheRead: 0.01, cacheWrite5m: 0.125, cacheWrite1h: 0.20),
-    ]
-
-    /// Tarifs OpenAI (developers.openai.com/api/docs/pricing, palier court ≤ 272K tokens d'entrée,
-    /// toujours le cas ici : fenêtre de contexte Codex 258K). Écriture cache = rétention 30 min.
-    /// `codex-auto-review` (relecteur interne de Codex) n'a pas de tarif public : non compté.
-    static let openai: [String: Price] = [
-        "gpt-6.3-astra": Price(input: 8, output: 40, cacheRead: 0.40, cacheWrite5m: 10, cacheWrite1h: 10),
-        "gpt-5.6-luna": Price(input: 0.20, output: 1.20, cacheRead: 0.02, cacheWrite5m: 0.25, cacheWrite1h: 0.25),
-    ]
-}
-
 struct CostEstimate: Equatable {
     var dollars: Double
     var since: Date
@@ -101,7 +70,7 @@ final class ClaudeCostScanner {
     /// Coût en dollars, ou -1 si le modèle n'a pas de tarif connu.
     private func cost(_ u: [String: Any], model: String) -> Double {
         if model.hasPrefix("<") { return 0 }   // messages synthétiques
-        guard let p = Pricing.claude[model] else { return -1 }
+        guard let p = PriceList.shared.price(model) else { return -1 }
         func n(_ k: String) -> Double { (u[k] as? NSNumber)?.doubleValue ?? 0 }
         let creation = n("cache_creation_input_tokens")
         var w1h = 0.0, w5m = creation
@@ -162,7 +131,7 @@ final class CodexCostScanner {
         var unpriced = Set<String>()
         for (_, entry) in cache {
             for d in entry.deltas where d.date >= since {
-                guard let p = Pricing.openai[d.model] else { unpriced.insert(d.model); continue }
+                guard let p = PriceList.shared.price(d.model) else { unpriced.insert(d.model); continue }
                 total += (max(0, d.input - d.cached - d.written) * p.input + d.cached * p.cacheRead
                           + d.written * p.cacheWrite5m + d.output * p.output) / 1_000_000
             }
@@ -204,5 +173,90 @@ final class CodexCostScanner {
             }
         }
         return out
+    }
+}
+
+// MARK: - Cursor
+
+/// Additionne le coût des réponses Cursor qui notent leurs tokens dans les transcriptions de
+/// ~/.cursor/projects/*/agent-transcripts. Toutes ne le font pas : une réponse sans compteur
+/// ni date n'est pas comptée. Une réponse diffusée en plusieurs blocs est regroupée par identifiant.
+final class CursorCostScanner {
+    static let shared = CursorCostScanner()
+    /// `AIQUOTAEDGE_CURSOR_PROJECTS` remplace le dossier (tests).
+    private let root = ProcessInfo.processInfo.environment["AIQUOTAEDGE_CURSOR_PROJECTS"].map { URL(fileURLWithPath: $0) }
+        ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cursor/projects")
+
+    struct Reply { var date: Date; var model: String; var input, output, cacheRead, cacheWrite: Double }
+    private var cache: [String: (size: Int, replies: [String: Reply])] = [:]
+    private let lock = NSLock()
+
+    func estimate(since: Date) -> CostEstimate {
+        lock.lock(); defer { lock.unlock() }
+        let fm = FileManager.default
+        let horizon = since.addingTimeInterval(-86400)
+        var seen = Set<String>()
+        let projects = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        for project in projects {
+            let transcripts = project.appendingPathComponent("agent-transcripts")
+            guard let en = fm.enumerator(at: transcripts, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isSymbolicLinkKey],
+                                         options: [.skipsHiddenFiles]) else { continue }
+            for case let url as URL in en where url.pathExtension == "jsonl" {
+                let v = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isSymbolicLinkKey])
+                guard v?.isSymbolicLink != true, let mod = v?.contentModificationDate, mod >= horizon,
+                      let size = v?.fileSize, size < 200_000_000 else { continue }
+                seen.insert(url.path)
+                if cache[url.path]?.size == size { continue }
+                cache[url.path] = (size, parse(url))
+            }
+        }
+        cache = cache.filter { seen.contains($0.key) }
+        var total = 0.0
+        var unpriced = Set<String>()
+        for (_, entry) in cache {
+            for (_, r) in entry.replies where r.date >= since {
+                guard let p = PriceList.shared.price(r.model) else { unpriced.insert(r.model.isEmpty ? "modèle inconnu" : r.model); continue }
+                total += (r.input * p.input + r.output * p.output + r.cacheRead * p.cacheRead + r.cacheWrite * p.cacheWrite5m) / 1_000_000
+            }
+        }
+        return CostEstimate(dollars: total, since: since, unpriced: unpriced)
+    }
+
+    private func parse(_ url: URL) -> [String: Reply] {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return [:] }
+        let key = Data("\"usage\"".utf8)
+        var out: [String: Reply] = [:]
+        var index = 0
+        for line in data.split(separator: 0x0A) {
+            index += 1
+            guard line.range(of: key) != nil,
+                  let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  obj["role"] as? String == "assistant",
+                  let msg = obj["message"] as? [String: Any],
+                  let usage = msg["usage"] as? [String: Any],
+                  let date = Self.date(obj["timestamp"]) else { continue }
+            func n(_ k: String) -> Double { min((usage[k] as? NSNumber)?.doubleValue ?? 0, 1e12) }
+            let model = (msg["model"] as? String) ?? ((msg["modelInfo"] as? [String: Any])?["modelId"] as? String) ?? ""
+            let id = (usage["message_id"] as? String) ?? (msg["id"] as? String) ?? "\(url.lastPathComponent)#\(index)"
+            let r = Reply(date: date, model: model, input: n("input_tokens"), output: n("output_tokens"),
+                          cacheRead: n("cache_read_input_tokens"), cacheWrite: n("cache_creation_input_tokens"))
+            guard r.input + r.output + r.cacheRead + r.cacheWrite > 0 else { continue }
+            if var old = out[id] {
+                old.input = max(old.input, r.input); old.output = max(old.output, r.output)
+                old.cacheRead = max(old.cacheRead, r.cacheRead); old.cacheWrite = max(old.cacheWrite, r.cacheWrite)
+                if old.model.isEmpty { old.model = r.model }
+                out[id] = old
+            } else {
+                out[id] = r
+            }
+        }
+        return out
+    }
+
+    /// Date ISO (avec ou sans fuseau) ou horodatage en secondes ou millisecondes.
+    private static func date(_ any: Any?) -> Date? {
+        if let s = any as? String { return parseISO(s) ?? parseOffsetDate(s) }
+        guard let n = (any as? NSNumber)?.doubleValue, n > 0 else { return nil }
+        return Date(timeIntervalSince1970: n > 1e11 ? n / 1000 : n)
     }
 }

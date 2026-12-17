@@ -17,6 +17,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # Icône : Resources/AppIcon.icns, regénérée par « AIQuotaEdge --icon <dossier> » puis iconutil.
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# Grille de prix livrée avec l'app (remplacée par la liste publiée si celle-ci est plus récente).
+cp Resources/prices.json "$APP/Contents/Resources/prices.json"
 cp build/AIQuotaEdge "$APP/Contents/MacOS/AIQuotaEdge"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

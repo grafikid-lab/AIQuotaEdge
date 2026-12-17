@@ -142,11 +142,29 @@ final class UsageStore: ObservableObject {
     /// `force` : clic « Actualiser » ; sinon agy (un sous-processus) ne tourne qu'une fois toutes les 2 min.
     func refresh(force: Bool = false) {
         lastRefresh = Date()
+        let wantCodex = prefs.enabled[.codex] ?? true, wantClaude = prefs.enabled[.claude] ?? true
         Task.detached(priority: .utility) {
+            // En direct auprès de l'outil officiel d'abord, puis les fichiers qu'il laisse sur ce Mac.
             let codex: ProviderState
-            do { codex = .ok(try CodexProvider.fetch()) } catch { codex = .unavailable(error.localizedDescription) }
+            let (codexLive, codexFail) = wantCodex ? LiveLimits.shared.codex(force: force) : (nil, nil)
+            if let u = codexLive {
+                codex = .ok(u)
+            } else {
+                do { codex = .ok(try CodexProvider.fetch()) } catch {
+                    codex = .unavailable((codexFail.map { $0.message("Codex") + " " } ?? "") + error.localizedDescription)
+                }
+            }
             let claude: ProviderState
-            do { claude = .ok(try ClaudeProvider.fetch()) } catch { claude = .unavailable(error.localizedDescription) }
+            let (claudeLive, claudeFail) = wantClaude ? LiveLimits.shared.claude(force: force) : (nil, nil)
+            if let u = claudeLive {
+                claude = .ok(u)
+            } else if let u = ClaudeAppHistory.recent() {
+                claude = .ok(u)
+            } else {
+                do { claude = .ok(try ClaudeProvider.fetch()) } catch {
+                    claude = .unavailable(claudeFail.map { $0.message("Claude Code") } ?? error.localizedDescription)
+                }
+            }
             await MainActor.run {
                 UsageStore.shared.states[.codex] = codex
                 UsageStore.shared.states[.claude] = claude
@@ -209,13 +227,16 @@ final class UsageStore: ObservableObject {
     private func refreshCosts() {
         guard !costRunning else { return }
         costRunning = true
-        let claudeSince = weekStart(.claude), codexSince = weekStart(.codex)
+        let claudeSince = weekStart(.claude), codexSince = weekStart(.codex), cursorSince = weekStart(.cursor)
+        let wantCursor = prefs.enabled[.cursor] ?? true
         Task.detached(priority: .utility) {
             let claude = ClaudeCostScanner.shared.estimate(since: claudeSince)
             let codex = CodexCostScanner.shared.estimate(since: codexSince)
+            let cursor = wantCursor ? CursorCostScanner.shared.estimate(since: cursorSince) : nil
             await MainActor.run {
                 UsageStore.shared.costs[.claude] = claude
                 UsageStore.shared.costs[.codex] = codex
+                UsageStore.shared.costs[.cursor] = cursor
                 UsageStore.shared.costRunning = false
             }
         }

@@ -32,40 +32,38 @@ open build/AIQuotaEdge.app
 Seuls les Command Line Tools sont nécessaires (`xcode-select --install`), compilation directe par `swiftc`.
 
 ## Brancher chaque service
-- **Codex** : rien à faire, les sessions de `~/.codex` suffisent.
-- **Claude Code** : Claude Code ne transmet ses quotas qu'à la statusline. Installe [`scripts/claude-quota-statusline.sh`](scripts/claude-quota-statusline.sh) (dépendance : `jq`) et déclare-le dans `~/.claude/settings.json` :
-  ```json
-  "statusLine": { "type": "command", "command": "sh /chemin/vers/claude-quota-statusline.sh" }
-  ```
-  Il écrit `~/.claude/quota.log` quand les pourcentages changent. Pour garder ta statusline actuelle, indique-la dans `AIQUOTAEDGE_NEXT` : `"command": "AIQUOTAEDGE_NEXT=$HOME/.claude/statusline.sh sh /chemin/vers/claude-quota-statusline.sh"`.
+- **Codex** : CLI `codex` installée et connectée. L'app lui demande ses limites (`codex app-server`, méthode `account/rateLimits/read`) ; à défaut, elle lit le dernier relevé des sessions de `~/.codex`.
+- **Claude Code** : CLI `claude` installée et connectée. L'app lui demande ses limites, les mêmes chiffres que `/usage`, par sa requête de contrôle `get_usage`, sans outil, sans MCP, sans hook et sans message au modèle. À défaut : l'historique de l'app Claude (icône de barre des menus active), puis `~/.claude/quota.log` si tu utilises le script [`scripts/claude-quota-statusline.sh`](scripts/claude-quota-statusline.sh), devenu facultatif.
 - **Antigravity** : CLI `agy` installée et connectée.
 - **Copilot** : CLI GitHub `gh` connectée (`gh auth login`) sur le compte qui a l'abonnement.
-- **Cursor** : seul le forfait est lisible ; la consommation n'est pas enregistrée sur le Mac.
+- **Cursor** : forfait et coût sur 7 jours ; Cursor n'enregistre pas ses limites sur le Mac.
 
 Chaque service se masque dans les réglages.
 
 ## Sources
 | Service | Source | Fenêtres |
 |---|---|---|
-| Codex | `~/.codex/sessions/**/*.jsonl`, dernier `rate_limits` | 5 h, 7 j |
-| Claude Code | `~/.claude/quota.log` écrit par la statusline (voir plus haut) | 5 h, 7 j |
+| Codex | `codex app-server` (`account/rateLimits/read`), au plus toutes les 3 min ; sinon `~/.codex/sessions` | 5 h, 7 j |
+| Claude Code | `claude` (requête `get_usage`), au plus toutes les 3 min ; sinon historique de l'app Claude, puis `~/.claude/quota.log` | 5 h, 7 j |
 | Antigravity | `agy usage --json` (CLI antigravity-cli) | 5 h, 7 j par groupe de modèles |
 | Copilot | `gh api /copilot_internal/user` (compte connecté à `gh`), au plus toutes les 5 min | requêtes premium du mois |
-| Cursor | forfait seul, clé `cursorAuth/stripeMembershipType` de `state.vscdb` (lecture seule) | aucune : consommation non enregistrée sur le Mac |
+| Cursor | forfait : clé `cursorAuth/stripeMembershipType` de `state.vscdb` (lecture seule) | aucune : limites non enregistrées sur le Mac |
 
-Aucun jeton n'est lu par l'app. Une fenêtre dont l'heure de remise à zéro est passée s'affiche à 0 % avec « remis à zéro ».
+Aucun jeton n'est lu par l'app : `claude` et `codex` utilisent leur propre connexion, et un échec espace les tentatives (jusqu'à 30 min). Une fenêtre dont l'heure de remise à zéro est passée s'affiche à 0 % avec « remis à zéro ».
 
 ## Coût de la semaine (équivalent API)
 Estimation des tokens consommés depuis le début de la fenêtre hebdomadaire (remise à zéro moins 7 jours), au tarif API public. Le forfait ne facture pas ce montant ; il indique ce que la même consommation coûterait à l'API.
 - Claude Code : messages assistant de `~/.claude/projects/**/*.jsonl`, dédoublonnés par id ; entrée, sortie, lecture cache, écriture cache 5 min et 1 h. Tarifs : doc API Anthropic (Opus 5.5 4/20 $, Fable 5.2 8/40 $, Opus 5 5/25 $, Sonnet 5.5 2/10 $, Haiku 5.5 0,10/0,50 $ par MTok).
 - Codex : écarts entre événements `token_count` cumulés, au modèle du `turn_context`. Tarifs : developers.openai.com/api/docs/pricing (gpt-6.3-astra 8/40 $, cache 0,40 $ ; gpt-5.6-luna 0,20/1,20 $, cache 0,02 $). `codex-auto-review` n'a pas de tarif public : non compté, la bulle affiche « partiel ».
-- Antigravity, Copilot, Cursor : aucun compteur de tokens lisible en local, pas d'estimation.
-Les tarifs sont dans `Sources/AIQuotaEdge/Cost.swift` (`Pricing`).
+- Cursor : réponses de `~/.cursor/projects/*/agent-transcripts` qui notent leurs tokens et leur date, regroupées par identifiant, sur les 7 derniers jours. Les modèles maison de Cursor (Composer) n'ont pas de tarif public : non comptés, « partiel ».
+- Antigravity, Copilot : aucun compteur de tokens lisible en local, pas d'estimation.
+
+Les tarifs sont dans [`Resources/prices.json`](Resources/prices.json) (dollars par million de tokens, plus des alias de noms de modèles). L'app livre sa copie et, si « Garder les prix à jour » est actif, télécharge une fois par jour la version publiée ici pour chiffrer les nouveaux modèles sans attendre une version de l'app. Une liste invalide est ignorée. Pour ajouter un modèle : modifier ce fichier, changer `updated`, pousser.
 
 ## Usage
-- Survol d'un anneau : bulle de détail (5 h, semaine, coût de la semaine). Clic sur l'anneau ou sur l'épingle : la bulle reste ouverte.
-- Glisser le noir du panneau vers le haut ou le bas : déplace le panneau le long du bord (la bulle ouverte suit ; position gardée, même réglage que « Hauteur »). Un clic sans mouvement épingle toujours la bulle.
-- Clic sur le nom du service (ou l'icône à côté) : ouvre l'app associée (ChatGPT, Claude, Antigravity, github.com/settings/copilot, Cursor par défaut ; modifiable dans les réglages).
+- Survol d'un anneau : bulle de détail (5 h, semaine, coût de la semaine).
+- Glisser le noir du panneau vers le haut ou le bas : déplace le panneau le long du bord (la bulle ouverte suit ; position gardée, même réglage que « Hauteur »).
+- Clic sur un anneau, sur le nom du service ou sur l'icône à côté : ouvre l'app associée (ChatGPT, Claude, Antigravity, github.com/settings/copilot, Cursor par défaut ; modifiable dans les réglages).
 - Roue dentée ou icône de la barre de menus : réglages (bord, hauteur, taille, rentrée auto, couleurs, services, fréquence).
 - `AIQuotaEdge --update` : cherche et installe la dernière version publiée.
 - `AIQuotaEdge --icon <dossier>` : redessine l'icône en PNG (16 à 1024 px) ; `iconutil` en fait `Resources/AppIcon.icns`.
@@ -76,7 +74,7 @@ Les tarifs sont dans `Sources/AIQuotaEdge/Cost.swift` (`Pricing`).
 
 Réglages, section « Mises à jour » : version installée, recherche automatique (une fois par jour, désactivable) et bouton « Rechercher ». Quand une version plus récente est publiée, le bouton « Mettre à jour et relancer » apparaît, et le menu de la barre l'annonce.
 
-L'installation ne se fait que sur clic. L'app lit la dernière release de ce dépôt sur l'API GitHub, télécharge `AIQuotaEdge.zip` et `AIQuotaEdge.zip.sha256`, refuse l'archive si l'empreinte ne correspond pas, vérifie l'identifiant du paquet, la version et la signature, remplace l'app à son emplacement puis la relance. Les réglages sont conservés. Ces requêtes vers GitHub sont les seules connexions réseau de l'app.
+L'installation ne se fait que sur clic. L'app lit la dernière release de ce dépôt sur l'API GitHub, télécharge `AIQuotaEdge.zip` et `AIQuotaEdge.zip.sha256`, refuse l'archive si l'empreinte ne correspond pas, vérifie l'identifiant du paquet, la version et la signature, remplace l'app à son emplacement puis la relance. Les réglages sont conservés. Connexions réseau de l'app elle-même : ces requêtes à GitHub et la liste des prix. Les limites passent par `claude`, `codex`, `agy` et `gh`, avec leurs propres connexions.
 
 En ligne de commande : `AIQuotaEdge --update`.
 
