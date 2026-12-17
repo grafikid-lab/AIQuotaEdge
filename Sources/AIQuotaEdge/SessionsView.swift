@@ -39,8 +39,11 @@ struct SessionList: View {
                     .foregroundStyle(inkSecondary)
                     .frame(height: 38 * s, alignment: .leading)
             }
-            ForEach(rows) { x in row(x).frame(height: 38 * s) }
-                .background(alignment: .topLeading) { highlight(rows) }
+            // Un seul surlignage pour toutes les lignes : posé sur leur pile, pas sur chaque ligne.
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(rows) { x in row(x).frame(height: 38 * s) }
+            }
+            .background(alignment: .topLeading) { highlight(rows) }
             if hidden > 0 {
                 Text("+ \(hidden) autre\(hidden > 1 ? "s" : "") session\(hidden > 1 ? "s" : "") plus ancienne\(hidden > 1 ? "s" : "")")
                     .font(.system(size: 10.5 * s, weight: .medium))
