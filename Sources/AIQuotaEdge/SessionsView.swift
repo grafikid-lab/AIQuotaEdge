@@ -61,9 +61,18 @@ struct SessionList: View {
                     .frame(height: 38 * s, alignment: .leading)
             }
             if lay.scroll {
-                ScrollView(.vertical) { stack(rows) }
-                    .frame(height: CGFloat(lay.visibleRows - 1) * 38 * s)
-                    .transition(.opacity)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) { stack(rows) }
+                        .onAppear {
+                            // Premier défilement automatique : on voit arriver les sessions dépliées.
+                            let target = rows[min(lay.visibleRows, rows.count - 1)].id
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                                withAnimation(Motion.spring(0.55, 0.9)) { proxy.scrollTo(target, anchor: .bottom) }
+                            }
+                        }
+                }
+                .frame(height: CGFloat(lay.visibleRows - 1) * 38 * s)
+                .transition(.opacity)
             } else {
                 stack(rows)
             }
@@ -77,7 +86,7 @@ struct SessionList: View {
     /// Un seul surlignage pour toutes les lignes : posé sur leur pile, pas sur chaque ligne.
     private func stack(_ rows: [AgentSession]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(rows) { x in row(x).frame(height: 38 * s) }
+            ForEach(rows) { x in row(x).frame(height: 38 * s).id(x.id) }
         }
         .background(alignment: .topLeading) { highlight(rows) }
     }
