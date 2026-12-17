@@ -8,33 +8,6 @@ struct SettingsView: View {
     @ObservedObject var login = LoginItem.shared
     @ObservedObject var updater = Updater.shared
     @ObservedObject var prices = PriceList.shared
-    /// Relu toutes les 5 s : garde à jour l'état du pont Air.
-    @ObservedObject var sessions = SessionStore.shared
-
-    @ViewBuilder private var airBridgeRow: some View {
-        let installed = AirBridge.isInstalled
-        let alive = AirBridge.isAlive
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Ouvrir l'onglet exact de la session")
-                Text(!installed
-                     ? "Sans pont, un clic ouvre la fenêtre du projet. Le pont est une petite app Air que PhpStorm fait approuver une fois ; elle donne aussi l'état exact (question en attente)."
-                     : alive ? "Pont actif : un clic ouvre l'onglet de la session dans PhpStorm."
-                             : "Pont installé, pas encore actif : approuve AI Quota Edge dans la bannière de PhpStorm.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            if installed {
-                Button("Retirer") { AirBridge.uninstall(); SessionStore.shared.refresh() }
-            } else {
-                Button("Installer le pont") {
-                    try? AirBridge.install()
-                    SessionStore.shared.refresh()
-                }
-            }
-        }
-    }
 
     var body: some View {
         Form {
@@ -130,10 +103,6 @@ struct SettingsView: View {
                     Text("Logiciels")
                 } footer: {
                     Text("Le logiciel se reconnaît aux processus parents de chaque session : PhpStorm Air, herdr, Ghostty, Terminal, iTerm2, les éditeurs… Une case décochée masque ses sessions.")
-                }
-
-                Section("PhpStorm Air") {
-                    airBridgeRow
                 }
             }
 

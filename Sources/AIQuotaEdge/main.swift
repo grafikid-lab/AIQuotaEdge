@@ -42,17 +42,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
-        if let i = args.firstIndex(of: "--air-bridge") {
-            // Pont PhpStorm Air : install, remove ou status.
-            let verb = i + 1 < args.count ? args[i + 1] : "status"
-            switch verb {
-            case "install": do { try AirBridge.install(); print("Pont installé : \(AirBridge.appFile.path)") } catch { print("Échec : \(error)") }
-            case "remove": AirBridge.uninstall(); print("Pont retiré.")
-            default: print("installé : \(AirBridge.isInstalled) · actif : \(AirBridge.isAlive) · sessions vues : \(AirBridge.sessions().count)")
-            }
-            NSApp.terminate(nil)
-            return
-        }
         if args.contains("--sessions") {
             // Diagnostic : liste les sessions vues par la pastille.
             Task.detached {

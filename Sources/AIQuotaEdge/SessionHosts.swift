@@ -27,8 +27,8 @@ enum SessionAction: Equatable, Sendable {
     case terminalTab(app: URL, bundleID: String, tty: String)
     /// Volet exact de herdr, puis le terminal qui l'affiche au premier plan.
     case herdr(exe: String, pane: String, terminal: URL?)
-    /// Session PhpStorm Air : onglet exact par le pont, sinon la fenêtre du projet.
-    case air(resource: String?, ide: URL?, project: String?)
+    /// Session PhpStorm Air : la fenêtre du projet dans l'IDE (Air n'offre aucun lien vers un onglet).
+    case air(ide: URL?, project: String?)
     /// L'app du service (éditeur Antigravity).
     case service(ProviderID)
 }
@@ -216,7 +216,7 @@ struct HostResolver {
                 let ide = Self.jetBrainsApp(fromCachePath: exe)
                 let product = ide.map { $0.deletingPathExtension().lastPathComponent } ?? "JetBrains"
                 return Found(host: SessionHost(id: "air", label: "\(product) Air"),
-                             action: .air(resource: nil, ide: ide, project: folder), airHost: p)
+                             action: .air(ide: ide, project: folder), airHost: p)
             }
             if base == "herdr" {
                 return Found(host: SessionHost(id: "herdr", label: "herdr"), action: herdrTerminal.map(SessionAction.activate) ?? .none)
@@ -313,23 +313,11 @@ enum Herdr {
 /// Session d'agent hébergée par `air-session` (liste locale, sans l'IDE).
 struct AirLocal: Sendable {
     let childPid: Int32
-    let localId: String?
     let project: String?
-}
-
-/// Ligne du pont : état exact d'Air et identifiant pour ouvrir l'onglet.
-struct AirBridged: Sendable {
-    let resource: String
-    let provider: String
-    let title: String
-    let activity: String
-    let agentSessionId: String?
-    let project: String?
-    let modified: Date?
 }
 
 enum Air {
-    /// `air-session list --json` du dossier de sessions de ce processus hôte.
+    /// `air-session list --json` du dossier de sessions de ce processus hôte : projet de chaque session.
     static func local(hostExe: String, args: [String]) -> [AirLocal] {
         var a = ["list", "--json"]
         if let i = args.firstIndex(of: "--session-dir"), i + 1 < args.count { a += ["--session-dir", args[i + 1]] }
@@ -339,142 +327,9 @@ enum Air {
         return list.compactMap { s in
             guard let pid = s["child_pid"] as? Int else { return nil }
             let launch = (s["launch_session"] as? String).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
-            return AirLocal(childPid: Int32(pid), localId: launch?["localSessionId"] as? String,
-                            project: launch?["projectDirectory"] as? String)
+            return AirLocal(childPid: Int32(pid), project: launch?["projectDirectory"] as? String)
         }
     }
-}
-
-/// Pont vers PhpStorm Air : une app utilisateur Air (`~/.air/apps/ai-quota-edge.yaml`) dont le
-/// processus a le droit de lister les sessions de l'IDE et d'en ouvrir une. Il écrit la liste
-/// toutes les 5 s et lit les demandes d'ouverture dans une FIFO. Approuvé une fois dans l'IDE.
-enum AirBridge {
-    static let appID = "ai-quota-edge"
-    static var supportDir: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AIQuotaEdge")
-    }
-    static var stateFile: URL { supportDir.appendingPathComponent("air-sessions.json") }
-    static var fifo: URL { supportDir.appendingPathComponent("air-open.fifo") }
-    static var appsDir: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".air/apps") }
-    static var appFile: URL { appsDir.appendingPathComponent("\(appID).yaml") }
-    static var script: URL { appsDir.appendingPathComponent("\(appID)/bridge.zsh") }
-
-    static var isInstalled: Bool { FileManager.default.fileExists(atPath: appFile.path) }
-
-    /// Le pont a écrit la liste il y a moins de 20 s.
-    static var isAlive: Bool {
-        guard let d = (try? stateFile.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { return false }
-        return Date().timeIntervalSince(d) < 20
-    }
-
-    static func sessions() -> [AirBridged] {
-        guard isAlive, let data = try? Data(contentsOf: stateFile),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let items = obj["items"] as? [[String: Any]] else { return [] }
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return items.compactMap { it in
-            guard let r = it["resource"] as? String else { return nil }
-            let meta = (it["_meta"] as? [String: Any])?["x-air-ij"] as? [String: Any] ?? [:]
-            let mod = (it["modifiedAt"] as? String).flatMap { f.date(from: $0) ?? ISO8601DateFormatter().date(from: $0) }
-            return AirBridged(resource: r, provider: it["provider"] as? String ?? "",
-                              title: it["title"] as? String ?? "", activity: meta["activity"] as? String ?? "",
-                              agentSessionId: meta["agentSessionId"] as? String,
-                              project: meta["projectDirectory"] as? String, modified: mod)
-        }
-    }
-
-    /// Demande au pont d'ouvrir l'onglet ; false si aucun pont n'écoute.
-    static func requestOpen(_ resource: String) -> Bool {
-        guard isAlive, resource.range(of: #"^[A-Za-z0-9._:-]{1,128}$"#, options: .regularExpression) != nil else { return false }
-        let fd = Darwin.open(fifo.path, O_WRONLY | O_NONBLOCK)
-        guard fd >= 0 else { return false }
-        defer { close(fd) }
-        let line = Array((resource + "\n").utf8)
-        return write(fd, line, line.count) == line.count
-    }
-
-    static func install() throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: script.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fm.createDirectory(at: supportDir, withIntermediateDirectories: true)
-        let body = scriptText.replacingOccurrences(of: "__DIR__", with: supportDir.path)
-        try Data(body.utf8).write(to: script, options: .atomic)
-        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
-        let yaml = """
-        # AI Quota Edge : ouvre une session Air depuis le panneau du bord de l'écran.
-        # Écrit par AI Quota Edge ; « Retirer le pont » dans ses réglages le supprime.
-        format: 1
-        id: \(appID)
-        name: AI Quota Edge
-        description: Liste les sessions Air pour le panneau AI Quota Edge et ouvre celle qu'on y clique.
-        server:
-          command: /bin/zsh
-          args: [\(script.path)]
-        ide: [sessions]
-        agent:
-          tools: model
-
-        """
-        try Data(yaml.utf8).write(to: appFile, options: .atomic)
-    }
-
-    static func uninstall() {
-        try? FileManager.default.removeItem(at: appFile)
-        try? FileManager.default.removeItem(at: script.deletingLastPathComponent())
-        try? FileManager.default.removeItem(at: stateFile)
-    }
-
-    /// Script du pont. Stable : un changement redemande l'approbation dans l'IDE.
-    static let scriptText = #"""
-    #!/bin/zsh
-    # Pont AI Quota Edge pour Air (JetBrains). Écrit par AI Quota Edge.
-    # 1. Écrit la liste des sessions de l'IDE (air-ide session list --json) toutes les 5 s.
-    # 2. Ouvre la session dont le panneau écrit l'identifiant dans la FIFO.
-    # 3. Répond au protocole MCP minimal d'une app Air : aucun outil.
-    emulate -L zsh
-    D='__DIR__'
-    FIFO="$D/air-open.fifo"
-    STATE="$D/air-sessions.json"
-    mkdir -p "$D"
-    [[ -p $FIFO ]] || { rm -f "$FIFO"; mkfifo -m 600 "$FIFO" }
-
-    opener() {
-      local id
-      while true; do
-        while IFS= read -r id; do
-          [[ $id =~ '^[A-Za-z0-9._:-]{1,128}$' ]] && air-ide session open "$id" >&2
-        done < "$FIFO"
-      done
-    }
-    lister() {
-      while true; do
-        air-ide session list --json > "$STATE.$$" 2>/dev/null && mv -f "$STATE.$$" "$STATE"
-        sleep 5
-      done
-    }
-    opener & P1=$!
-    lister & P2=$!
-    trap 'kill $P1 $P2 2>/dev/null; rm -f "$STATE.$$"' EXIT INT TERM
-
-    reply() { print -r -- "$1" }
-    while IFS= read -r line; do
-      [[ $line =~ '"method"[[:space:]]*:[[:space:]]*"([^"]+)"' ]] || continue
-      m=$match[1]
-      [[ $line =~ '"id"[[:space:]]*:[[:space:]]*("[^"]*"|-?[0-9]+)' ]] || continue
-      id=$match[1]
-      case $m in
-        initialize)
-          v='2025-06-18'
-          [[ $line =~ '"protocolVersion"[[:space:]]*:[[:space:]]*"([^"]+)"' ]] && v=$match[1]
-          reply '{"jsonrpc":"2.0","id":'$id',"result":{"protocolVersion":"'$v'","capabilities":{"tools":{}},"serverInfo":{"name":"ai-quota-edge","version":"1"},"instructions":"Pont du panneau AI Quota Edge. Aucun outil pour les agents."}}' ;;
-        ping) reply '{"jsonrpc":"2.0","id":'$id',"result":{}}' ;;
-        tools/list) reply '{"jsonrpc":"2.0","id":'$id',"result":{"tools":[]}}' ;;
-        *) reply '{"jsonrpc":"2.0","id":'$id',"error":{"code":-32601,"message":"method not found"}}' ;;
-      esac
-    done
-
-    """#
 }
 
 // MARK: - Ouverture
@@ -496,11 +351,7 @@ enum SessionOpener {
         case .herdr(let exe, let pane, let terminal):
             Task.detached { _ = Shell.run(exe, ["agent", "focus", pane], timeout: 2) }
             if let terminal { ws.openApplication(at: terminal, configuration: NSWorkspace.OpenConfiguration()) }
-        case .air(let resource, let ide, let project):
-            if let resource, AirBridge.requestOpen(resource) {
-                if let ide { ws.openApplication(at: ide, configuration: NSWorkspace.OpenConfiguration()) }
-                return
-            }
+        case .air(let ide, let project):
             if let ide, let project {
                 ws.open([URL(fileURLWithPath: project)], withApplicationAt: ide, configuration: NSWorkspace.OpenConfiguration())
             } else if let ide {

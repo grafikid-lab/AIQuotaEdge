@@ -67,7 +67,7 @@ Un anneau en tête de colonne, découpé en une part par session ouverte, compte
 | Logiciel | Un clic ouvre |
 |---|---|
 | App Claude, app ChatGPT | la session (`claude://code/continue`, `codex://threads/…`) |
-| PhpStorm Air (et les autres IDE JetBrains) | l'onglet de la session avec le pont Air, sinon la fenêtre du projet |
+| PhpStorm Air (et les autres IDE JetBrains) | la fenêtre du projet (Air n'offre aucun lien vers l'onglet d'une session) |
 | herdr | le volet de l'agent (`herdr agent focus`), puis le terminal qui affiche herdr |
 | Terminal, iTerm2 | l'onglet de la session (macOS demande une fois l'autorisation de piloter l'app) |
 | Terminal d'un éditeur (PhpStorm, VS Code, Cursor, Zed) | la fenêtre du projet |
@@ -85,14 +85,13 @@ Ouvrir une session qui t'attend la fait passer en inactive. Réglages, section �
 
 `match` se cherche dans le chemin des processus parents ou l'identifiant de leur app ; `open` vaut `app` (défaut), `folder`, `none`, ou un lien avec `{folder}`, `{session}`, `{name}`. Jamais de commande shell, ni de lien `file:`.
 
-**Pont PhpStorm Air** (réglages, « Installer le pont ») : une app utilisateur Air, `~/.air/apps/ai-quota-edge.yaml` et un script zsh, que PhpStorm fait approuver une fois. Son processus, lancé par l'IDE, écrit la liste des sessions Air (`air-ide session list --json`) toutes les 5 s et ouvre l'onglet demandé (`air-ide session open`). Il donne aussi l'état exact : question en attente, en cours, lue ou non.
 
 Sources, lues en local et en lecture seule (formats internes, non documentés) :
 - Claude Code (CLI, app Claude, éditeurs) : fiches `~/.claude/sessions/<pid>.json` des processus en vie (nom, dossier, état `busy` ou `idle`).
 - Codex : fils récents de `~/.codex/state_5.sqlite` (hors `codex exec` et sous-agents), état tiré du dernier `task_started`, `task_complete` ou `turn_aborted` du journal du fil.
 - Antigravity : conversation la plus récente du dossier de chaque `agy` interactif en cours, et conversations de l'éditeur s'il est ouvert ; au travail si sa base a été écrite dans la dernière minute.
 
-État exact quand un hôte le donne : herdr (`herdr agent list`, dont « permission » quand l'agent attend une autorisation) et le pont Air (« question »). Ailleurs, l'état « bloquée sur une permission » n'est enregistré par aucun outil ; une telle session apparaît « au travail » (Codex : inactive après 15 min sans écriture). Les sessions cloud ne sont pas sur le Mac. Réglage « Masquer les noms et les dossiers » pour les partages d'écran.
+État exact quand l'hôte le donne : herdr (`herdr agent list`, dont « permission » quand l'agent attend une autorisation). Ailleurs, l'état « bloquée sur une permission » n'est enregistré par aucun outil ; une telle session apparaît « au travail » (Codex : inactive après 15 min sans écriture). Les sessions cloud ne sont pas sur le Mac. Réglage « Masquer les noms et les dossiers » pour les partages d'écran.
 
 ## Usage
 - Survol d'un anneau : bulle de détail (5 h, semaine, coût de la semaine).

@@ -32,7 +32,7 @@ struct AgentSession: Identifiable, Equatable, Sendable {
 }
 
 /// Lit, sans rien modifier, les fichiers que Claude Code, Codex et Antigravity tiennent sur ce Mac,
-/// puis demande à herdr et à PhpStorm Air l'état exact des sessions qu'ils hébergent.
+/// puis demande à herdr l'état exact des sessions qu'il héberge.
 /// Formats internes non documentés : un format qui change donne une liste vide pour cet outil,
 /// jamais un état inventé.
 enum SessionScanner {
@@ -41,13 +41,12 @@ enum SessionScanner {
     /// Une session sans activité depuis plus longtemps que ça n'est plus listée.
     static let listWindow: TimeInterval = 12 * 3600
 
-    /// Contexte d'un passage : processus, règles, herdr et Air lus une seule fois.
+    /// Contexte d'un passage : processus, règles et herdr lus une seule fois.
     struct Context {
         let procs: ProcTable
         let resolver: HostResolver
         let herdrExe: String?
         let herdr: [HerdrAgent]
-        let airBridged: [AirBridged]
         var airLocal: [Int32: [AirLocal]] = [:]
 
         init() {
@@ -55,7 +54,6 @@ enum SessionScanner {
             resolver = HostResolver(procs: procs, rules: HostRule.load())
             herdrExe = Herdr.exe(procs)
             herdr = herdrExe.map(Herdr.agents) ?? []
-            airBridged = AirBridge.sessions()
         }
 
         /// Logiciel d'un agent ; `terminal` par défaut.
@@ -66,9 +64,9 @@ enum SessionScanner {
                 airLocal[air] = Air.local(hostExe: procs.exe(air), args: procs.procs[air]?.args ?? [])
             }
             let local = airLocal[air]?.first { $0.childPid == pid }
-            if case .air(_, let ide, let project) = f.action {
-                // L'identifiant local d'air-session est celui de l'onglet dans l'IDE (vérifié sur l'index d'Air).
-                return (f.host, .air(resource: local?.localId, ide: ide, project: local?.project ?? project), local)
+            if case .air(let ide, let project) = f.action {
+                // Le projet de la session Air, plutôt que son dossier de travail.
+                return (f.host, .air(ide: ide, project: local?.project ?? project), local)
             }
             return (f.host, f.action, local)
         }
@@ -81,11 +79,10 @@ enum SessionScanner {
         if tools.contains(.codex) { out += codex(now, &ctx) }
         if tools.contains(.antigravity) { out += antigravity(now, &ctx) }
         out = out.map { enrich($0, ctx) }
-        out += airOnly(tools: tools, known: out, ctx: ctx, now: now)
         return out.sorted { ($0.phase, -$0.since.timeIntervalSince1970) < ($1.phase, -$1.since.timeIntervalSince1970) }
     }
 
-    /// État exact et lien précis venus de herdr ou du pont Air, quand ils connaissent la session.
+    /// État exact et volet précis venus de herdr, quand il connaît la session.
     private static func enrich(_ x: AgentSession, _ ctx: Context) -> AgentSession {
         var x = x
         let sid = String(x.id.split(separator: ":", maxSplits: 1).last ?? "")
@@ -96,12 +93,6 @@ enum SessionScanner {
             x.host = SessionHost(id: "herdr", label: "herdr")
             x.action = .herdr(exe: exe, pane: h.pane, terminal: ctx.resolver.herdrTerminal)
             if let (p, asks) = herdrPhase(h.status) { x.phase = p; x.asks = asks }
-        }
-        if case .air(_, let ide, let project) = x.action,
-           let b = ctx.airBridged.first(where: { $0.agentSessionId == sid }) {
-            x.action = .air(resource: b.resource, ide: ide, project: b.project ?? project)
-            if let (p, asks) = airPhase(b.activity) { x.phase = p; x.asks = asks }
-            if !b.title.isEmpty, x.name == folderName(x.folder) { x.name = b.title }
         }
         return x
     }
@@ -116,40 +107,6 @@ enum SessionScanner {
         }
     }
 
-    static func airPhase(_ s: String) -> (AgentSession.Phase, String?)? {
-        switch s {
-        case "PROCESSING", "REVIEWING": return (.working, nil)
-        case "NEEDS_INPUT": return (.waiting, "question")
-        case "UNREAD": return (.waiting, nil)
-        case "READY", "DRAFT": return (.idle, nil)
-        default: return nil
-        }
-    }
-
-    /// Sessions Air que le pont voit sans processus local (Codex par ACP, par exemple).
-    private static func airOnly(tools: Set<ProviderID>, known: [AgentSession], ctx: Context, now: Date) -> [AgentSession] {
-        let ids = Set(known.map { String($0.id.split(separator: ":", maxSplits: 1).last ?? "") })
-        let ide = NSWorkspace.shared.runningApplications.first { ($0.bundleIdentifier ?? "").hasPrefix("com.jetbrains.") }?.bundleURL
-        let label = "\(ide?.deletingPathExtension().lastPathComponent ?? "JetBrains") Air"
-        return ctx.airBridged.compactMap { b in
-            guard ["PROCESSING", "REVIEWING", "NEEDS_INPUT", "UNREAD"].contains(b.activity),
-                  let mod = b.modified, now.timeIntervalSince(mod) < listWindow,
-                  !ids.contains(b.agentSessionId ?? b.resource) else { return nil }
-            let tool: ProviderID
-            switch b.provider.lowercased() {
-            case let p where p.contains("claude"): tool = .claude
-            case let p where p.contains("codex"): tool = .codex
-            default: return nil
-            }
-            guard tools.contains(tool), let (phase, asks) = airPhase(b.activity) else { return nil }
-            return AgentSession(id: "air:\(b.resource)", tool: tool,
-                                name: b.title.isEmpty ? (folderName(b.project) ?? "Session Air") : String(b.title.prefix(80)),
-                                folder: b.project, phase: phase, since: mod,
-                                host: SessionHost(id: "air", label: label),
-                                action: .air(resource: b.resource, ide: ide, project: b.project), asks: asks)
-        }
-    }
-
     private static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
 
     /// Diagnostic : effet d'un clic, en clair.
@@ -161,9 +118,7 @@ enum SessionScanner {
         case .openFolder(let app, _): return "dossier dans \(app.deletingPathExtension().lastPathComponent)"
         case .terminalTab(_, _, let tty): return "onglet \(tty)"
         case .herdr(_, let pane, _): return "volet herdr \(pane)"
-        case .air(let r, let ide, _):
-            let app = ide?.deletingPathExtension().lastPathComponent ?? "?"
-            return r != nil && AirBridge.isAlive ? "onglet Air dans \(app)" : "projet dans \(app)"
+        case .air(let ide, _): return "projet dans \(ide?.deletingPathExtension().lastPathComponent ?? "?")"
         case .service(let id): return "app \(id.name)"
         }
     }
