@@ -2,6 +2,7 @@
 # Compile AIQuotaEdge et produit build/AIQuotaEdge.app (Command Line Tools suffisent).
 # Usage : ./build-app.sh            -> build/AIQuotaEdge.app
 #         ./build-app.sh install    -> copie aussi dans /Applications
+#         ./build-app.sh zip        -> build/AIQuotaEdge.zip pour une release, et son SHA-256
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -33,6 +34,13 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 codesign --force --sign - "$APP" >/dev/null
 echo "OK : $APP"
+
+if [[ "${1:-}" == "zip" ]]; then
+  # Archive de release sans attributs étendus ni fichiers AppleDouble (._*), avec son empreinte.
+  rm -f build/AIQuotaEdge.zip
+  ditto -c -k --norsrc --noextattr --keepParent "$APP" build/AIQuotaEdge.zip
+  shasum -a 256 build/AIQuotaEdge.zip
+fi
 
 if [[ "${1:-}" == "install" ]]; then
   rm -rf /Applications/AIQuotaEdge.app
