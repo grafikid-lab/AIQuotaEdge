@@ -46,7 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Diagnostic : liste les sessions vues par la pastille.
             Task.detached {
                 let t0 = Date()
-                let all = SessionScanner.scan(tools: [.claude, .codex, .antigravity])
+                let all = SessionScanner.scan(tools: [.claude, .codex, .antigravity, .vibe])
                 let label: [AgentSession.Phase: String] = [.waiting: "t'attend", .working: "travaille", .idle: "inactive"]
                 for s in all {
                     print("\(label[s.phase] ?? "?") · \(s.tool.name) · \(s.name.prefix(40)) · \(SessionScanner.folderName(s.folder) ?? "-") · \(s.host.label) · \(Fmt.age(of: s.since))\(s.asks.map { " · " + $0 } ?? "") · \(SessionScanner.describe(s.action))")

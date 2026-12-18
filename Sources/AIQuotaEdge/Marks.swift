@@ -16,6 +16,7 @@ struct ProviderMark: View {
                 case .antigravity: ArchMark(lineWidth: lineWidth * s / 24)
                 case .copilot: GogglesMark(lineWidth: lineWidth * s / 24)
                 case .cursor: CubeMark(lineWidth: lineWidth * s / 24)
+                case .vibe: BlockMMark()
                 }
             }
             .frame(width: s, height: s)
@@ -23,6 +24,24 @@ struct ProviderMark: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .accessibilityHidden(true)
+    }
+}
+
+/// Un M en carrés, à la manière des pixels de Mistral.
+private struct BlockMMark: View {
+    private static let cells: [(Int, Int)] = [
+        (0, 0), (4, 0), (0, 1), (1, 1), (3, 1), (4, 1),
+        (0, 2), (2, 2), (4, 2), (0, 3), (4, 3), (0, 4), (4, 4)
+    ]
+    var body: some View {
+        Canvas { ctx, size in
+            let c = min(size.width, size.height) * 0.76 / 5
+            let o = CGPoint(x: (size.width - c * 5) / 2, y: (size.height - c * 5) / 2)
+            for (x, y) in Self.cells {
+                let r = CGRect(x: o.x + CGFloat(x) * c, y: o.y + CGFloat(y) * c, width: c, height: c)
+                ctx.fill(Path(r), with: .foreground)
+            }
+        }
     }
 }
 

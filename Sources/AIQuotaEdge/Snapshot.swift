@@ -10,7 +10,7 @@ enum Snapshot {
         let prefs = Prefs.shared
         store.refresh(force: true)
         if prefs.showSessions { SessionStore.shared.refresh() }
-        for _ in 0..<480 where store.state(.antigravity) == .loading || store.state(.codex) == .loading || store.state(.copilot) == .loading || store.state(.cursor) == .loading || store.costs[.claude] == nil || store.costs[.codex] == nil || store.costs[.antigravity] == nil {
+        for _ in 0..<480 where store.state(.antigravity) == .loading || store.state(.codex) == .loading || store.state(.copilot) == .loading || store.state(.cursor) == .loading || store.state(.vibe) == .loading || store.costs[.claude] == nil || store.costs[.codex] == nil || store.costs[.antigravity] == nil {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -22,6 +22,7 @@ enum Snapshot {
             ("panel-antigravity", .antigravity, false, .right),
             ("panel-copilot", .copilot, false, .right),
             ("panel-cursor", .cursor, false, .right),
+            ("panel-vibe", .vibe, false, .right),
             ("panel-retracted", nil, true, .right),
             ("panel-left-claude", .claude, false, .left),
             ("panel-sessions", nil, false, .right),
@@ -188,7 +189,7 @@ enum Snapshot {
         prefs.pinnedSessions = []
         for (id, s) in Promo.states { store.overrideForSnapshot(id, s) }
         // Cursor n'enregistre pas ses limites sur le Mac : l'app montre un anneau vide, comme ici.
-        store.overrideForSnapshot(.cursor, .unavailable("Limites non lisibles : Cursor ne les enregistre pas sur ce Mac."))
+        store.overrideForSnapshot(.cursor, .noLimits("Limites non lisibles : Cursor ne les enregistre pas sur ce Mac."))
 
         // Sessions d'exemple : une par logiciel en tête, puis des plus anciennes pour l'accordéon.
         // Six logiciels : à sept, les pastilles du filtre ne tiennent plus dans la largeur de la liste.

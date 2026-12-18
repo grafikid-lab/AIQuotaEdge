@@ -314,6 +314,8 @@ private struct ProviderRow: View {
             Text("Lecture…")
         case .unavailable(let why):
             Label(why, systemImage: "exclamationmark.triangle").labelStyle(.titleAndIcon)
+        case .noLimits(let why):
+            Label(why, systemImage: "infinity").labelStyle(.titleAndIcon)
         case .ok(let u):
             let parts = [u.short, u.long].compactMap { $0 }.map { "\($0.label) \(Fmt.percent($0.effectivePercent))" }
             let age = u.measuredAt.map { " · mesuré \(Fmt.age(of: $0))" } ?? ""

@@ -2,7 +2,7 @@
 
 # AI Quota Edge
 
-Panneau natif macOS, collé au bord de l'écran, qui affiche d'un coup d'œil la consommation de tes forfaits d'agents de code : Codex (ChatGPT), Claude Code, Antigravity, Copilot et Cursor.
+Panneau natif macOS, collé au bord de l'écran, qui affiche d'un coup d'œil la consommation de tes forfaits d'agents de code : Codex (ChatGPT), Claude Code, Antigravity, Copilot, Cursor et Mistral Vibe.
 
 ![Démonstration d'AI Quota Edge](docs/promo.gif)
 
@@ -37,6 +37,9 @@ Seuls les Command Line Tools sont nécessaires (`xcode-select --install`), compi
 - **Antigravity** : CLI `agy` installée et connectée.
 - **Copilot** : CLI GitHub `gh` connectée (`gh auth login`) sur le compte qui a l'abonnement.
 - **Cursor** : forfait et coût sur 7 jours ; Cursor n'enregistre pas ses limites sur le Mac.
+- **Vibe** (Mistral) : app Vibe ou CLI `vibe` connectés. Forfait et tokens sur 7 jours ; le budget du forfait n'est connu que de l'app Vibe, par la connexion au compte Mistral, et n'est donc pas affiché.
+
+Un service sans pourcentage lisible (Cursor, Vibe, ou Claude Code et Codex connectés par clé API, en paiement à l'usage) garde un anneau vide : sous l'anneau et dans la bulle, sa consommation de la semaine (coût en équivalent API, sinon tokens) remplace les fenêtres.
 
 Chaque service se masque dans les réglages.
 
@@ -48,6 +51,7 @@ Chaque service se masque dans les réglages.
 | Antigravity | `agy usage --json` (CLI antigravity-cli) | 5 h, 7 j par groupe de modèles |
 | Copilot | `gh api /copilot_internal/user` (compte connecté à `gh`), au plus toutes les 5 min | requêtes premium du mois |
 | Cursor | forfait : clé `cursorAuth/stripeMembershipType` de `state.vscdb` (lecture seule) | aucune : limites non enregistrées sur le Mac |
+| Vibe | forfait : champ `plan_name` de `~/.vibe/whoami_cache.json` ; tokens : `token_usage` des `meta.json` de `~/.vibe/logs/session/unified` | aucune : budget connu du seul serveur Mistral |
 
 Aucun jeton n'est lu par l'app : `claude` et `codex` utilisent leur propre connexion, et un échec espace les tentatives (jusqu'à 30 min). Une fenêtre dont l'heure de remise à zéro est passée s'affiche à 0 % avec « remis à zéro ».
 
@@ -58,6 +62,7 @@ Estimation des tokens consommés depuis le début de la fenêtre hebdomadaire (r
 - Cursor : réponses de `~/.cursor/projects/*/agent-transcripts` qui notent leurs tokens et leur date, regroupées par identifiant, sur les 7 derniers jours. Les modèles maison de Cursor (Composer) n'ont pas de tarif public : non comptés, « partiel ».
 - Antigravity : générations des bases `~/.gemini/antigravity-cli/conversations/*.db` (CLI `agy`) et `~/.gemini/antigravity/conversations/*.db` (éditeur), ouvertes en lecture seule. Le format est interne à Google et non documenté ; les champs lus (entrée, sortie réflexion comprise, lecture cache, modèle, date) ont été recoupés avec `agy -p --output-format json`. Si la plupart des générations deviennent illisibles, la bulle affiche « tarif inconnu » plutôt qu'un chiffre faux. Tarifs : ai.google.dev/gemini-api/docs/pricing (Gemini 4 Neon 3/15 $, cache 0,15 $ ; Carbon 4/20 $, cache 0,20 $ ; Hydrogen 1,50/7,50 $, cache 0,075 $).
 - Copilot : aucun compteur de tokens lisible en local, pas d'estimation.
+- Vibe : tokens seulement (sessions actives sur les 7 derniers jours) ; le modèle choisi dans Vibe varie et n'a pas toujours de tarif public, pas de coût.
 
 Les tarifs sont dans [`Resources/prices.json`](Resources/prices.json) (dollars par million de tokens, plus des alias de noms de modèles). L'app livre sa copie et, si « Garder les prix à jour » est actif, télécharge une fois par jour la version publiée ici pour chiffrer les nouveaux modèles sans attendre une version de l'app. Une liste invalide est ignorée. Pour ajouter un modèle : modifier ce fichier, changer `updated`, pousser.
 
@@ -72,9 +77,10 @@ Un anneau en tête de colonne, découpé en une part par session ouverte, compte
 | Terminal, iTerm2 | l'onglet de la session (macOS demande une fois l'autorisation de piloter l'app) |
 | Terminal d'un éditeur (PhpStorm, VS Code, Cursor, Zed) | la fenêtre du projet |
 | Antigravity (éditeur) | l'app |
+| Vibe (app) | la session (`lechat://code/<id>`) ; une session du CLI `vibe` est listée tant que le CLI tourne, et s'ouvre comme une session de terminal |
 | Autre app (Ghostty, Warp…) | l'app |
 
-Ouvrir une session qui t'attend la fait passer en inactive. Un clic sur l'anneau des sessions épingle la liste ouverte. Une punaise garde une session en tête ; « + N autres » déplie la liste (20 au plus, avec défilement). Réglages : seulement les sessions en travail et en attente, et durée pendant laquelle une session inactive reste listée (2 h à 3 jours). En tête de liste, une pastille par logiciel filtre les sessions (même choix que dans les réglages). Réglages, section « Afficher les sessions de » : une case par logiciel (Codex, Claude Code et Antigravity d'office, les autres dès leur première session) masque ses sessions ; « Règles personnelles » ouvre `~/Library/Application Support/AIQuotaEdge/hosts.json`, où chacun nomme un logiciel non reconnu et dit comment l'ouvrir :
+Ouvrir une session qui t'attend la fait passer en inactive. Un clic sur l'anneau des sessions épingle la liste ouverte. Une punaise garde une session en tête ; « + N autres » déplie la liste (20 au plus, avec défilement). Réglages : seulement les sessions en travail et en attente, et durée pendant laquelle une session inactive reste listée (2 h à 3 jours). En tête de liste, une pastille par logiciel filtre les sessions (même choix que dans les réglages). Réglages, section « Afficher les sessions de » : une case par logiciel (Codex, Claude Code, Antigravity et Vibe d'office, les autres dès leur première session) masque ses sessions ; « Règles personnelles » ouvre `~/Library/Application Support/AIQuotaEdge/hosts.json`, où chacun nomme un logiciel non reconnu et dit comment l'ouvrir :
 
 ```json
 { "hosts": [

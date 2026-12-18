@@ -79,6 +79,7 @@ enum SessionScanner {
         if tools.contains(.claude) { out += claude(now, &ctx) }
         if tools.contains(.codex) { out += codex(now, &ctx) }
         if tools.contains(.antigravity) { out += antigravity(now, &ctx) }
+        if tools.contains(.vibe) { out += vibe(now, &ctx) }
         out = out.filter { $0.host != .ownApp }.map { enrich($0, ctx) }
         return out.sorted { ($0.phase, -$0.since.timeIntervalSince1970) < ($1.phase, -$1.since.timeIntervalSince1970) }
     }
@@ -87,6 +88,7 @@ enum SessionScanner {
     private static func enrich(_ x: AgentSession, _ ctx: Context) -> AgentSession {
         var x = x
         let sid = String(x.id.split(separator: ":", maxSplits: 1).last ?? "")
+        guard x.tool != .vibe else { return x }   // herdr ne connaît pas Vibe
         let toolName = x.tool == .antigravity ? "agy" : (x.tool == .claude ? "claude" : "codex")
         // Codex partage un service de fond entre ses fenêtres : herdr peut s'attribuer le fil d'un
         // Codex lancé ailleurs. Pour Codex, l'identifiant ne suffit pas, le dossier doit concorder.
@@ -302,6 +304,40 @@ enum SessionScanner {
             }
         }
         return out
+    }
+
+    // MARK: Vibe
+
+    /// Sessions de l'app Vibe (toujours listées : un clic la rouvre dessus) et du CLI `vibe`
+    /// (seulement tant qu'un `vibe` tourne dans leur dossier). « T'attend » : tour fini que Vibe
+    /// marque comme non vu, depuis moins de 2 h.
+    private static func vibe(_ now: Date, _ ctx: inout Context) -> [AgentSession] {
+        let cli = Vibe.cliProcesses(ctx.procs)
+        var latestCLI: [String: Vibe.Session] = [:]
+        var out: [AgentSession] = []
+        for v in Vibe.sessions(within: listWindow, now: now) {
+            if v.entrypoint == "cli" {
+                // Une session par CLI ouvert : la plus récente de son dossier.
+                guard let f = v.folder, cli.values.contains(f) else { continue }
+                if let cur = latestCLI[f], cur.lastActivity >= v.lastActivity { continue }
+                latestCLI[f] = v
+                continue
+            }
+            out.append(vibeSession(v, now, host: .vibeApp, action: Vibe.link(v.id).map(SessionAction.url) ?? .service(.vibe)))
+        }
+        for (folder, v) in latestCLI {
+            guard let pid = cli.first(where: { $0.value == folder })?.key else { continue }
+            let (host, action, _) = ctx.host(pid: pid, folder: folder, session: v.id, name: v.title ?? "")
+            out.append(vibeSession(v, now, host: host, action: action))
+        }
+        return out
+    }
+
+    private static func vibeSession(_ v: Vibe.Session, _ now: Date, host: SessionHost, action: SessionAction) -> AgentSession {
+        let age = now.timeIntervalSince(v.lastActivity)
+        let phase: AgentSession.Phase = v.working ? .working : (v.unseen && age < waitingWindow ? .waiting : .idle)
+        return AgentSession(id: "vibe:\(v.id)", tool: .vibe, name: v.title ?? folderName(v.folder) ?? "Session Vibe",
+                            folder: v.folder, phase: phase, since: v.lastActivity, host: host, action: action)
     }
 
     private static func lastWrite(_ url: URL) -> Date {

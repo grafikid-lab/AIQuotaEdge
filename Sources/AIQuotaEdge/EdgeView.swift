@@ -247,6 +247,7 @@ struct DetailBubble: View {
     let detail: String?
     let color: Color
     let cost: CostEstimate?
+    var tokens: TokenCount? = nil
     let openName: String
     let s: CGFloat
     let openHover: Bool
@@ -274,9 +275,15 @@ struct DetailBubble: View {
                     .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 8 * s)
-                if id == .cursor, cost != nil {
-                    costLine.padding(.top, 9 * s)
-                }
+            case .noLimits(let why):
+                // Pas de pourcentage : la consommation de la semaine prend la place des fenêtres.
+                weekFigure.padding(.top, 9 * s)
+                Text(why)
+                    .font(.system(size: 10 * s))
+                    .foregroundStyle(inkSecondary.opacity(0.85))
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 7 * s)
             case .ok(let u):
                 HStack(alignment: .top, spacing: 0) {
                     if let w = u.short { stat(w).frame(maxWidth: .infinity, alignment: .leading) }
@@ -351,6 +358,34 @@ struct DetailBubble: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
         }
+    }
+
+    /// Chiffre principal d'un service sans pourcentage : coût, sinon tokens.
+    @ViewBuilder private var weekFigure: some View {
+        let period = id == .cursor || id == .vibe ? "sur 7 jours" : "cette semaine"
+        VStack(alignment: .leading, spacing: 1 * s) {
+            if let c = cost, c.dollars > 0 || c.unpriced.isEmpty {
+                Text("≈ \(Fmt.dollars(c.dollars))")
+                    .font(.system(size: 20 * s, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                Text(period + (c.unpriced.isEmpty ? "" : ", partiel"))
+            } else if let t = tokens {
+                Text("\(Fmt.tokens(t.tokens)) tokens")
+                    .font(.system(size: 20 * s, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                Text(period + ", tarif non public")
+            } else {
+                Text("—")
+                    .font(.system(size: 20 * s, weight: .semibold))
+                    .foregroundStyle(inkSecondary.opacity(0.5))
+                Text(id.hasCostEstimate ? "coût en calcul…" : "consommation non lisible")
+            }
+        }
+        .font(.system(size: 10 * s, weight: .medium))
+        .foregroundStyle(inkSecondary)
+        .help(tokens != nil && cost == nil
+              ? "Tokens notés par \(id.name) dans ses sessions des 7 derniers jours. Le modèle peut varier : pas de tarif fiable pour un coût."
+              : costHelp)
     }
 
     @ViewBuilder private var costLine: some View {
@@ -480,7 +515,7 @@ struct EdgeView: View {
                              plan: store.plan(id),
                              detail: id == .antigravity ? store.state(id).usage?.plan : nil,
                              color: prefs.color(id),
-                             cost: store.costs[id], openName: prefs.openTargetName(id), s: L.s,
+                             cost: store.costs[id], tokens: store.tokens[id], openName: prefs.openTargetName(id), s: L.s,
                              openHover: panel.openHover,
                              onOpen: { prefs.open(id) },
                              onOpenHover: { panel.openHover = $0 })
@@ -511,12 +546,12 @@ struct EdgeView: View {
                 let focused = panel.hovered == id && !panel.retracted
                 let dimmed = panel.hovered != nil && !focused && !panel.retracted
                 VStack(spacing: 7 * L.s) {
-                    UsageRing(id: id, percent: pct, available: st.usage != nil,
+                    UsageRing(id: id, percent: pct, available: st.usage != nil || st.isNoLimits,
                               style: prefs.ringStyle(id, fraction: (pct ?? 0) / 100), layout: L)
                         .scaleEffect(focused && !Motion.reduced ? 1.06 : 1)
-                    Text(label(st, pct))
-                        .font(.system(size: 14 * L.s, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(st.usage != nil ? Color.white : inkSecondary)
+                    Text(label(st, pct, id))
+                        .font(.system(size: (st.isNoLimits ? 12 : 14) * L.s, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(st.usage != nil ? Color.white : st.isNoLimits ? Color.white.opacity(0.8) : inkSecondary)
                         .contentTransition(.numericText(value: pct ?? 0))
                         .animation(Motion.value, value: pct)
                 }
@@ -530,7 +565,8 @@ struct EdgeView: View {
                 }
                 .position(x: c.x, y: c.y + 13 * L.s)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(id.name) : \(label(st, pct)) utilisés")
+                .accessibilityLabel(st.isNoLimits ? "\(id.name) : \(label(st, pct, id)) sur la semaine, sans limite lisible"
+                                    : "\(id.name) : \(label(st, pct, id)) utilisés")
                 .accessibilityHint("Ouvre \(prefs.openTargetName(id))")
                 .accessibilityAddTraits(.isButton)
             }
@@ -577,10 +613,15 @@ struct EdgeView: View {
 
     private func lastRow(_ ids: [ProviderID]) -> Int { max(0, ids.count / 2) }
 
-    private func label(_ st: ProviderState, _ pct: Double?) -> String {
+    private func label(_ st: ProviderState, _ pct: Double?, _ id: ProviderID) -> String {
         switch st {
         case .loading: return "…"
         case .unavailable: return "—"
+        case .noLimits:
+            // Sous l'anneau : la consommation de la semaine, coût sinon tokens.
+            if let c = store.costs[id], c.dollars > 0 { return "≈" + Fmt.compactDollars(c.dollars) }
+            if let t = store.tokens[id] { return Fmt.tokens(t.tokens) }
+            return "—"
         case .ok: return pct.map(Fmt.percent) ?? "—"
         }
     }

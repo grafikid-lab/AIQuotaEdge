@@ -147,7 +147,9 @@ final class UsageStore: ObservableObject {
     @Published private(set) var antigravityGroups: [AntigravityGroup] = []
     /// Coût équivalent API depuis le début de la fenêtre hebdomadaire.
     @Published private(set) var costs: [ProviderID: CostEstimate] = [:]
-    /// Forfait lu sur la machine quand l'usage ne l'est pas (Copilot, Cursor).
+    /// Tokens de la semaine quand aucun tarif ne donne de coût (Vibe).
+    @Published private(set) var tokens: [ProviderID: TokenCount] = [:]
+    /// Forfait lu sur la machine quand l'usage ne l'est pas (Copilot, Cursor, Vibe).
     @Published private(set) var detectedPlans: [ProviderID: String] = [:]
     private var costRunning = false
     private var extraRunning = false
@@ -194,7 +196,8 @@ final class UsageStore: ObservableObject {
                 codex = .ok(u)
             } else {
                 do { codex = .ok(try CodexProvider.fetch()) } catch {
-                    codex = .unavailable((codexFail.map { $0.message("Codex") + " " } ?? "") + error.localizedDescription)
+                    codex = codexFail == .noPlan ? .noLimits(UsageStore.payAsYouGo)
+                        : .unavailable((codexFail.map { $0.message("Codex") + " " } ?? "") + error.localizedDescription)
                 }
             }
             let claude: ProviderState
@@ -205,7 +208,8 @@ final class UsageStore: ObservableObject {
                 claude = .ok(u)
             } else {
                 do { claude = .ok(try ClaudeProvider.fetch()) } catch {
-                    claude = .unavailable(claudeFail.map { $0.message("Claude Code") } ?? error.localizedDescription)
+                    claude = claudeFail == .noPlan ? .noLimits(UsageStore.payAsYouGo)
+                        : .unavailable(claudeFail.map { $0.message("Claude Code") } ?? error.localizedDescription)
                 }
             }
             await MainActor.run {
@@ -231,12 +235,15 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    /// Copilot (réseau, via gh) et Cursor : au plus une lecture toutes les 5 min, sauf « Actualiser ».
+    nonisolated static let payAsYouGo = "Paiement à l'usage (clé API) : pas de limite de forfait. Le coût de la semaine est ce que tu paies."
+
+    /// Copilot (réseau, via gh), Cursor et Vibe : au plus une lecture toutes les 5 min, sauf « Actualiser ».
     private func refreshExtras(force: Bool) {
         guard !extraRunning else { return }
         if !force, let last = extraLast, Date().timeIntervalSince(last) < max(300, prefs.refreshSeconds) - 1 { return }
         extraRunning = true
         let wantCopilot = prefs.enabled[.copilot] ?? true, wantCursor = prefs.enabled[.cursor] ?? true
+        let wantVibe = prefs.enabled[.vibe] ?? true
         Task {
             defer { self.extraRunning = false; self.extraLast = Date() }
             if wantCopilot {
@@ -248,6 +255,13 @@ final class UsageStore: ObservableObject {
                 let r = await CursorProvider.fetch()
                 self.states[.cursor] = r.state
                 self.detectedPlans[.cursor] = r.plan
+            }
+            if wantVibe {
+                let since = Date().addingTimeInterval(-7 * 86400)
+                let r = await Task.detached(priority: .utility) { Vibe.fetch(since: since) }.value
+                self.states[.vibe] = r.state
+                self.detectedPlans[.vibe] = r.plan
+                self.tokens[.vibe] = r.tokens
             }
         }
     }

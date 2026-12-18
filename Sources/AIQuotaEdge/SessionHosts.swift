@@ -17,9 +17,10 @@ struct SessionHost: Hashable, Sendable {
     static let claudeApp = SessionHost(id: "com.anthropic.claudefordesktop", label: "Claude Code")
     static let chatGPTApp = SessionHost(id: "com.openai.chat", label: "Codex")
     static let antigravityEditor = SessionHost(id: "antigravity-editor", label: "Antigravity")
+    static let vibeApp = SessionHost(id: Vibe.appBundleID, label: "Vibe")
     static let editor = SessionHost(id: "editor", label: "éditeur")
     /// Toujours proposés dans les réglages, même avant d'avoir vu une session.
-    static let defaults: [SessionHost] = [chatGPTApp, claudeApp, antigravityEditor]
+    static let defaults: [SessionHost] = [chatGPTApp, claudeApp, antigravityEditor, vibeApp]
 }
 
 /// Ce que fait un clic sur la session.
