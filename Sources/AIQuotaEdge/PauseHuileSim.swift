@@ -242,6 +242,8 @@ final class PHSimulation {
     let geometry: PHGeometry
     let providers: [ProviderID]
     let isStill: Bool
+    /// Koïs seuls (tâche pause-koi) : ni ancres ni gouttes, colonne sans reflet de mercure.
+    let koiOnly: Bool
     /// Déclencheurs de glitch autorisés selon le niveau de charge (phase G).
     var glitchMode: PHGlitchMode
     var glitchesEnabled: Bool {
@@ -280,11 +282,13 @@ final class PHSimulation {
         seed: UInt64,
         still: Bool = false,
         glitchesEnabled: Bool = true,
-        maxBlobs: Int = 64
+        maxBlobs: Int = 64,
+        koiOnly: Bool = false
     ) {
         self.geometry = geometry
         self.providers = providers
         self.isStill = still
+        self.koiOnly = koiOnly
         self.glitchMode = (glitchesEnabled && !still) ? .all : .none
         self.maxBlobs = max(12, maxBlobs)
         self.rng = PHRandom(seed: seed)
@@ -352,66 +356,69 @@ final class PHSimulation {
         grabOffset = .zero
         blobs.removeAll(keepingCapacity: true)
 
-        // Ancres fixes A (anneau des sessions) et B (lèvre hors écran).
-        let anchorA = makeBlob(
-            p: geometry.anchorCenter,
-            v: .zero,
-            r: L.colW * 0.5 + 1,
-            tr: L.colW * 0.5 + 1,
-            jig: 0,
-            noMerge: 0,
-            fixed: true,
-            isLipAnchor: false
-        )
-        let anchorB = makeBlob(
-            p: geometry.lipAnchorCenter,
-            v: .zero,
-            r: 34 * u,
-            tr: 34 * u,
-            jig: 0,
-            noMerge: 0,
-            fixed: true,
-            isLipAnchor: true
-        )
-        blobs.append(anchorA)
-        blobs.append(anchorB)
-
-        let y0 = geometry.blobY0
-        let y1 = geometry.blobY1
-        let stepY = 12 * u
-        let rawCount = max(1, Int(floor((y1 - y0) / stepY)) + 1)
-        let meltCap = max(1, maxBlobs - 10)
-        let countN = min(rawCount, meltCap)
-        let actualStepY: CGFloat = (countN < rawCount && countN > 1) ? (y1 - y0) / CGFloat(countN - 1) : stepY
-        blobBase = sqrt(0.36 * W * H / (CGFloat(countN) * .pi))
-
-        let r0 = L.colW * 0.5 - 3 * u
-        let dir = geometry.inwardSign
-        // Élan proportionnel à la largeur de l'écran au-delà de 1512 pt (grands écrans).
-        let kickScale = max(CGFloat(1), W / 1512)
-
-        for i in 0..<countN {
-            let y = y0 + CGFloat(i) * actualStepY
-            let x = geometry.colCenterX + rng.uniform(-5 * u, 5 * u)
-            let tr = blobBase * rng.uniform(0.4, 1.3)
-            let ang = (dir > 0 ? CGFloat(0) : CGFloat.pi) + rng.uniform(-1.5, 1.5)
-            let kickSpeed = rng.uniform(320.0, 1000.0) * kickScale
-            let kick = CGVector(
-                dx: cos(ang) * kickSpeed,
-                dy: sin(ang) * kickSpeed
-            )
-            let delay = 0.1 + rng.uniform(0.0, 0.3)
-            let b = makeBlob(
-                p: CGPoint(x: x, y: y),
+        // Koïs seuls : aucune goutte, les koïs sont créés plus bas comme d'habitude.
+        if !koiOnly {
+            // Ancres fixes A (anneau des sessions) et B (lèvre hors écran).
+            let anchorA = makeBlob(
+                p: geometry.anchorCenter,
                 v: .zero,
-                r: r0,
-                tr: tr,
+                r: L.colW * 0.5 + 1,
+                tr: L.colW * 0.5 + 1,
                 jig: 0,
-                noMerge: 0.9,
-                delay: delay,
-                kick: kick
+                noMerge: 0,
+                fixed: true,
+                isLipAnchor: false
             )
-            blobs.append(b)
+            let anchorB = makeBlob(
+                p: geometry.lipAnchorCenter,
+                v: .zero,
+                r: 34 * u,
+                tr: 34 * u,
+                jig: 0,
+                noMerge: 0,
+                fixed: true,
+                isLipAnchor: true
+            )
+            blobs.append(anchorA)
+            blobs.append(anchorB)
+
+            let y0 = geometry.blobY0
+            let y1 = geometry.blobY1
+            let stepY = 12 * u
+            let rawCount = max(1, Int(floor((y1 - y0) / stepY)) + 1)
+            let meltCap = max(1, maxBlobs - 10)
+            let countN = min(rawCount, meltCap)
+            let actualStepY: CGFloat = (countN < rawCount && countN > 1) ? (y1 - y0) / CGFloat(countN - 1) : stepY
+            blobBase = sqrt(0.36 * W * H / (CGFloat(countN) * .pi))
+
+            let r0 = L.colW * 0.5 - 3 * u
+            let dir = geometry.inwardSign
+            // Élan proportionnel à la largeur de l'écran au-delà de 1512 pt (grands écrans).
+            let kickScale = max(CGFloat(1), W / 1512)
+
+            for i in 0..<countN {
+                let y = y0 + CGFloat(i) * actualStepY
+                let x = geometry.colCenterX + rng.uniform(-5 * u, 5 * u)
+                let tr = blobBase * rng.uniform(0.4, 1.3)
+                let ang = (dir > 0 ? CGFloat(0) : CGFloat.pi) + rng.uniform(-1.5, 1.5)
+                let kickSpeed = rng.uniform(320.0, 1000.0) * kickScale
+                let kick = CGVector(
+                    dx: cos(ang) * kickSpeed,
+                    dy: sin(ang) * kickSpeed
+                )
+                let delay = 0.1 + rng.uniform(0.0, 0.3)
+                let b = makeBlob(
+                    p: CGPoint(x: x, y: y),
+                    v: .zero,
+                    r: r0,
+                    tr: tr,
+                    jig: 0,
+                    noMerge: 0.9,
+                    delay: delay,
+                    kick: kick
+                )
+                blobs.append(b)
+            }
         }
 
         let startAngle: CGFloat = L.edge == .left ? 0 : .pi
@@ -606,6 +613,8 @@ final class PHSimulation {
         case .finished:
             return
         }
+        // Koïs seuls : la colonne s'efface en encre du panneau, sans reflet ni ombre de mercure.
+        if koiOnly { sheen = 0 }
 
         stepBlobs(dt: dt, mouse: mouse, mouseVelocity: mouseVelocity, buttonDown: buttonDown)
         stepFish(dt: dt, mouse: mouse, mouseVelocity: mouseVelocity)
@@ -1635,6 +1644,8 @@ enum PHCheck {
             ("charge-niveaux", checkChargeNiveaux),
             ("plafond-fonte", checkPlafondFonte),
             ("plafond-montee", checkPlafondMontee),
+            ("kois-fonte", checkKoisFonte),
+            ("kois-reformation", checkKoisReformation),
         ]
 
         var okCount = 0
@@ -1686,6 +1697,35 @@ enum PHCheck {
         for _ in 0..<steps {
             sim.step(dt: dt, mouse: mouse, mouseVelocity: velocity, buttonDown: buttonDown)
         }
+    }
+
+    // Koïs seuls (pause-koi) : aucune goutte après la fonte, un koï par service sorti de son anneau.
+    private static func checkKoisFonte() -> String? {
+        let layout = EdgeLayout(s: 0.9, n: defaultProviders.count, edge: .right, sessions: true)
+        let sim = PHSimulation(geometry: PHGeometry.virtual(screen: CGSize(width: 1512, height: 982), layout: layout),
+                               providers: defaultProviders, seed: 42, koiOnly: true)
+        sim.melt()
+        advance(sim, seconds: 2.8 + 3.0)
+        let moved = sim.fish.filter { hypot($0.p.x - $0.home.x, $0.p.y - $0.home.y) > 20 }.count
+        guard sim.phase == .oil, sim.blobs.isEmpty, sim.fish.count == defaultProviders.count, moved > 0, sim.sheen == 0 else {
+            return "phase=\(sim.phase), gouttes=\(sim.blobs.count), koïs=\(sim.fish.count), sortis=\(moved), reflet=\(sim.sheen)"
+        }
+        return nil
+    }
+
+    // Koïs seuls (pause-koi) : la reformation ramène les koïs et finit en finished, colonne pleine.
+    private static func checkKoisReformation() -> String? {
+        let layout = EdgeLayout(s: 0.9, n: defaultProviders.count, edge: .left, sessions: true)
+        let sim = PHSimulation(geometry: PHGeometry.virtual(screen: CGSize(width: 1512, height: 982), layout: layout),
+                               providers: defaultProviders, seed: 7, koiOnly: true)
+        sim.melt()
+        advance(sim, seconds: 2.8 + 8.0)
+        sim.reform()
+        advance(sim, seconds: 2.0)
+        guard sim.phase == .finished, sim.blobs.isEmpty, sim.colAmt == 1 else {
+            return "phase=\(sim.phase), gouttes=\(sim.blobs.count), colonne=\(sim.colAmt)"
+        }
+        return nil
     }
 
     // 1. fonte : 2,8 s après melt(), phase oil, 8 à 64 gouttes

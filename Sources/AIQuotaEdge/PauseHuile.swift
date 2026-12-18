@@ -614,10 +614,24 @@ final class PauseHuilePrefs: ObservableObject {
 
     @Published var enabled: Bool { didSet { d.set(enabled, forKey: "pauseHuile.enabled") } }
     @Published var minutes: Int { didSet { d.set(minutes, forKey: "pauseHuile.minutes") } }
+    /// Style de la pause : mercure et koïs (défaut) ou koïs seuls (tâche pause-koi).
+    @Published var style: PauseHuileStyle { didSet { d.set(style.rawValue, forKey: "pauseHuile.style") } }
 
     private init() {
         enabled = d.object(forKey: "pauseHuile.enabled") as? Bool ?? false
         let stored = d.object(forKey: "pauseHuile.minutes") as? Int ?? 30
         minutes = Self.minuteChoices.contains(stored) ? stored : 30
+        style = PauseHuileStyle(rawValue: d.string(forKey: "pauseHuile.style") ?? "") ?? .mercure
+    }
+}
+
+enum PauseHuileStyle: String, CaseIterable {
+    case mercure, kois
+
+    var label: String {
+        switch self {
+        case .mercure: return "Mercure et koïs"
+        case .kois: return "Koïs seuls"
+        }
     }
 }
