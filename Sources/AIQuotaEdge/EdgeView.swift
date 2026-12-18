@@ -214,8 +214,8 @@ struct UsageRing: View {
     let id: ProviderID
     let percent: Double?
     let available: Bool
-    /// Service sans pourcentage lisible : anneau complet mais fin (actif, sans plafond connu),
-    /// pour ne pas se lire comme une jauge pleine.
+    /// Service sans pourcentage lisible : anneau complet, de la même épaisseur que les autres,
+    /// un peu estompé (actif, sans plafond connu) ; le chiffre dessous n'est pas un pourcentage.
     var unlimited = false
     let style: AnyShapeStyle
     let layout: EdgeLayout
@@ -227,8 +227,8 @@ struct UsageRing: View {
                 .stroke(Color.white.opacity(0.11), lineWidth: L.ringStroke)
             if unlimited {
                 Circle()
-                    .stroke(style, lineWidth: L.ringStroke * 0.4)
-                    .opacity(0.75)
+                    .stroke(style, lineWidth: L.ringStroke)
+                    .opacity(0.6)
             } else if let p = percent {
                 Circle()
                     .trim(from: 0, to: max(0.012, p / 100))
