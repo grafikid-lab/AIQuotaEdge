@@ -2134,10 +2134,10 @@ enum PHSnapshot {
         let rightLabelsImage = renderLabels(layout: rightLayout, items: labelItems)
         let leftLabelsImage = renderLabels(layout: leftLayout, items: labelItems)
 
-        func makeSim(edge: DockEdge = .right, retracted: Bool = false, still: Bool = false) -> PHSimulation {
+        func makeSim(edge: DockEdge = .right, retracted: Bool = false, still: Bool = false, koiOnly: Bool = false) -> PHSimulation {
             let layout = edge == .right ? rightLayout : leftLayout
             let geom = PHGeometry.virtual(screen: screenSize, layout: layout, retracted: retracted)
-            return PHSimulation(geometry: geom, providers: providers, seed: seed, still: still, glitchesEnabled: false)
+            return PHSimulation(geometry: geom, providers: providers, seed: seed, still: still, glitchesEnabled: false, koiOnly: koiOnly)
         }
 
         func advance(_ sim: PHSimulation, seconds: Double, mouse: CGPoint? = nil, velocity: CGVector = .zero) {
@@ -2278,6 +2278,14 @@ enum PHSnapshot {
                 seed: 7331
             )
             renderScene(name: "pause-9-glitch", sim: sim, showHalo: true)
+        }
+
+        // 10. Koïs seuls (pause-koi) : 8 s après la fonte, sans mercure.
+        do {
+            let sim = makeSim(koiOnly: true)
+            sim.melt()
+            advance(sim, seconds: 2.8 + 8.0)
+            renderScene(name: "pause-10-kois", sim: sim, showHalo: true)
         }
     }
 

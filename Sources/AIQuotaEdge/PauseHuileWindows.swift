@@ -415,8 +415,10 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
             seed: seed,
             still: startStill,
             glitchesEnabled: initialConfig.glitchMode != .none,
-            maxBlobs: initialConfig.maxBlobs
+            maxBlobs: initialConfig.maxBlobs,
+            koiOnly: PauseHuilePrefs.shared.style == .kois
         )
+        if sim.koiOnly { PauseHuile.log("style kois") }
         sim.applyLoadSettings(
             maxBlobs: initialConfig.maxBlobs,
             shedCap: initialConfig.shedCap,

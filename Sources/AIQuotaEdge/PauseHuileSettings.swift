@@ -2,10 +2,12 @@
 // Clés UserDefaults utilisées :
 // - pauseHuile.enabled (Bool, défaut false)
 // - pauseHuile.minutes (Int, défaut 30 ; valeurs : 25, 30, 50, 60, 90)
+// - pauseHuile.style (String, défaut mercure ; valeurs : mercure, kois)
 //
 // Nettoyage facultatif après retrait de la fonction :
 //   defaults delete local.quotaedge pauseHuile.enabled
 //   defaults delete local.quotaedge pauseHuile.minutes
+//   defaults delete local.quotaedge pauseHuile.style
 
 import SwiftUI
 
@@ -22,6 +24,11 @@ struct PauseHuileSection: View {
                 }
             }
             .disabled(!prefs.enabled)
+            Picker("Style", selection: $prefs.style) {
+                ForEach(PauseHuileStyle.allCases, id: \.self) { st in
+                    Text(st.label).tag(st)
+                }
+            }
             Text("Compte le temps passé devant l'écran. 5 minutes sans clavier ni souris remettent le compte à zéro. Pendant la pause, joue avec l'huile ; un clic sur l'anneau des sessions reforme le panneau.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
