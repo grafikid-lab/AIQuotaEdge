@@ -25,6 +25,15 @@ enum PauseHuile {
             fflush(stdout)
             exit(code)
         }
+        if let i = args.firstIndex(of: "--pause-snapshot"), args.indices.contains(i + 1) {
+            let dir = args[i + 1]
+            Task { @MainActor in
+                await PHSnapshot.run(to: dir)
+                fflush(stdout)
+                NSApp.terminate(nil)
+            }
+            return true
+        }
         return false
     }
 
