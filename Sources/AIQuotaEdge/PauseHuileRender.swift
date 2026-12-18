@@ -6,7 +6,7 @@ import Metal
 import SwiftUI
 import simd
 
-// MARK: - Shader Metal (source exacte du plan, Phase C3)
+// MARK: - Shader Metal (source exacte du plan, Phase C4)
 
 enum PHShader {
     static let source: String = """
@@ -16,7 +16,7 @@ struct Params { float4 view; float4 col; float4 lip; float4 amt; float4 look; };
 // view : x temps (s), y pixels par point, z nombre de gouttes, w u = s / 0.9
 // col, lip : centre x, y ; demi-largeur, demi-hauteur (pt, haut-gauche)
 // amt : x colAmt, y sheen, z signe de l'ombre (+1 bord droit, -1 bord gauche), w ombre (= colAmt)
-// look : x détail des veines (2 toutes, 1 sans ramures fines, 0 veine maîtresse seule) ; y, z, w à 0
+// look : réservé (0 partout depuis C4 : plus de veines)
 static float sdBox(float2 p, float2 b, float r) { float2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
 static float smin(float a, float b, float k) { float h = max(k - abs(a - b), 0.0) / k; return min(a, b) - h * h * k * 0.25; }
 static float colField(float2 p, constant Params &P) {
@@ -26,29 +26,11 @@ static float colField(float2 p, constant Params &P) {
   float dl = sdBox(p - P.lip.xy, P.lip.zw, 7.0 * u);
   return smin(dc, dl, 26.0 * u) + (1.0 - P.amt.x) * 140.0 * u;
 }
-// Bruit et veines (prototype design.html, style A)
-static float hash2(float2 p) { p = fract(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-static float vnoise(float2 p) {
-  float2 i = floor(p), f = fract(p); float2 w = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash2(i), hash2(i + float2(1, 0)), w.x), mix(hash2(i + float2(0, 1)), hash2(i + float2(1, 1)), w.x), w.y);
-}
-// Bords d'un Voronoï déformé : 0 sur la veine
-static float veins(float2 p) {
-  float2 w = p + 1.4 * float2(vnoise(p * 0.8 + 3.1), vnoise(p * 0.8 - 7.4)) + 0.45 * float2(vnoise(p * 2.3 + 1.7), vnoise(p * 2.3 - 4.2));
-  float2 i = floor(w), f = fract(w); float d1 = 8.0, d2 = 8.0;
-  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-    float2 g = float2(x, y); float2 r = g + float2(hash2(i + g), hash2(i + g + 17.3)) - f; float dd = dot(r, r);
-    if (dd < d1) { d2 = d1; d1 = dd; } else if (dd < d2) d2 = dd;
-  }
-  return sqrt(d2) - sqrt(d1);
-}
 // b : x, y, rayon, amplitude sin 3θ ; wob : amplitude cos 2θ (calculées côté CPU)
-// sh : forme (cos ψ, sin ψ, allongement, courbure), (1, 0, 0, 0) pour un cercle
-// di : distance à cette goutte seule (1e5 si trop loin), lq : p dans le repère de la goutte (pour les veines)
-static float blobTerm(float d, float2 p, float4 b, float wob, float4 sh, float k, thread float &di, thread float2 &lq) {
+// ws, rs : poids et rayons cumulés des gouttes proches (rayon local pour le bombé)
+static float blobTerm(float d, float2 p, float4 b, float wob, float k, thread float &ws, thread float &rs) {
   float2 q = p - b.xy; float l = length(q);
-  di = 1e5; lq = q;
-  if (l - b.z * 1.5 * (1.0 + sh.z + abs(sh.w)) - k > d) return d;   // trop loin : sans effet sur le résultat
+  if (l - b.z * 1.5 - k > d) return d;          // trop loin : sans effet sur le résultat
   float rr = b.z;
   if (b.w != 0.0 || wob != 0.0) {
     float2 v = q / max(l, 1e-3);
@@ -56,65 +38,41 @@ static float blobTerm(float d, float2 p, float4 b, float wob, float4 sh, float k
     float c2 = v.x * v.x - v.y * v.y;
     rr *= 1.0 + s3 * b.w + c2 * wob;
   }
-  lq = float2(dot(q, sh.xy), dot(q, float2(-sh.y, sh.x)));
-  di = l - rr;
-  if (sh.z > 0.001 || abs(sh.w) > 0.001) {      // ellipse d'aire constante, courbée en haricot
-    float ra = rr * (1.0 + sh.z), rb = rr / (1.0 + sh.z);
-    float2 bq = float2(lq.x, lq.y + sh.w * lq.x * lq.x / ra);
-    float2 ab = float2(ra, rb);
-    float k0 = length(bq / ab), k1 = length(bq / (ab * ab));
-    di = k0 * (k0 - 1.0) / max(k1, 1e-4);
-  }
-  return smin(d, di, k);
+  float w = exp(-max(l - rr, 0.0) / k);       // 1 dans la goutte, décroît au-dehors
+  ws += w; rs += w * b.z;
+  return smin(d, l - rr, k);
 }
-// near : xy position dans le repère de la goutte la plus proche (pt), z sa graine × 50 ; seam : écart entre les deux plus proches
-static float4 shade(float2 p, float d, float3 near, float seam, constant Params &P) {
-  float t = P.view.x, ppp = P.view.y, u = P.view.w, sheen = P.amt.y;
-  float depth = 18.0 * u;
+// Mercure (phase C4) : perles de laque noire bombées, liseré argent, sans or ni veines
+static float4 shade(float2 p, float d, float rLoc, constant Params &P) {
+  float ppp = P.view.y, u = P.view.w, sheen = P.amt.y;
+  float depth = clamp(0.85 * rLoc, 3.0 * u, 32.0 * u);   // bombé de 32u, réduit sur les petites billes
   float tt = clamp(-d / depth, 0.0, 1.0);
   float h = sqrt(1.0 - (1.0 - tt) * (1.0 - tt));
   // Normale : pente de h calculée au pixel, gradient de d (lent) pris au quad : pas de blocs de 2 px dans les reflets
   float2 gd = float2(dfdx(d), dfdy(d)) * ppp; float gl = length(gd);   // dérivées avant tout retour
   float slope = tt < 1.0 ? min((1.0 - tt) / max(h, 1e-4), 12.0) : 0.0;
+  slope *= smoothstep(0.3, 0.8, gl);                                // sommet d'une petite bille : gradient nul, pas de croix
   float3 n = normalize(float3(gd * (0.55 * slope), 1.0));
   float dOff = gl > 1e-4 ? d - dot(gd / gl, float2(7.0, 12.0) * u) : d;
   float sh = 0.0;
   if (P.amt.w > 0.01) { float ds = colField(p - float2(-4.0 * u * P.amt.z, 10.0 * u), P); sh = 0.45 * P.amt.w * (1.0 - smoothstep(-8.0 * u, 20.0 * u, ds)); }
   if (d > 0.0) sh = max(sh, 0.62 * sheen * (1.0 - smoothstep(-8.0 * u, 34.0 * u, dOff)));   // ombre portée vers le bas à droite
   float a = 1.0 - smoothstep(-0.7 / ppp, 0.7 / ppp, d);
-  if (quad_all(a <= 0.0 && sh <= 0.002)) return float4(0.0);       // quad entier vide : les fwidth plus bas restent définis
-  float2 q = near.xy * (0.0065 / u) + near.z;
-  q += 0.05 * float2(sin(t * 0.21 + near.z), cos(t * 0.17 + near.z * 0.7));
-  float detail = P.look.x;
-  float v1 = veins(q);
-  float v2 = detail >= 1.0 ? veins(q * 2.7 + 11.0) : 1.0;
-  float v3 = detail >= 2.0 ? veins(q * 6.1 - 3.0) : 1.0;
-  float f1 = fwidth(v1) + 1e-5, f2 = fwidth(v2) + 1e-5, f3 = fwidth(v3) + 1e-5;
-  float keep = smoothstep(0.30, 0.55, vnoise(q * 0.9 + 5.0));
-  float core = (1.0 - smoothstep(0.0, f1 * 1.1, v1)) * keep;
-  float halo = (1.0 - smoothstep(0.0, f1 * 5.0, v1)) * keep * 0.28;
-  float twig = (1.0 - smoothstep(0.0, f2 * 0.9, v2)) * (1.0 - smoothstep(0.0, 0.16, v1)) * keep * 0.8;
-  float twig2 = (1.0 - smoothstep(0.0, f3 * 0.8, v3)) * (1.0 - smoothstep(0.0, 0.09, v1)) * keep * 0.5;
-  float mask = smoothstep(0.06, 0.35, tt) * smoothstep(4.0 * u, 22.0 * u, seam);
-  float pulse = 0.78 + 0.22 * sin(t * 1.1 + q.x * 2.3 + q.y * 1.7);
+  if (quad_all(a <= 0.0 && sh <= 0.002)) return float4(0.0);       // quad entier vide
   float3 Ld = normalize(float3(-0.55, -0.65, 0.9));                // lumière du haut à gauche, y vers le bas
   float nh = max(dot(n, normalize(Ld + float3(0, 0, 1))), 0.0);
-  float fres = pow(1.0 - max(n.z, 0.0), 2.5);
-  float edge = smoothstep(-1.9, -0.7, d) * (1.0 - smoothstep(-0.7, 0.45, d));   // liseré d'or, en points
+  float edge = smoothstep(-1.9, -0.7, d) * (1.0 - smoothstep(-0.7, 0.45, d));   // liseré, en points
   float2 n2 = n.xy / max(length(n.xy), 1e-3);
   float facing = dot(n2, normalize(Ld.xy));
   float zone = smoothstep(0.015, 0.06, tt) * (1.0 - smoothstep(0.16, 0.34, tt));
   float crescent = zone * smoothstep(0.55, 0.93, facing);
   float back = zone * smoothstep(0.75, 0.97, -facing) * 0.25;      // reflet secondaire en contre-jour
-  float3 gold = float3(1.0, 0.64, 0.25);
   float3 col = mix(float3(0.035, 0.035, 0.04), float3(0.008, 0.007, 0.006), sheen)   // encre du panneau au repos
     + float3(1.0) * crescent * 0.9 * sheen
     + float3(0.85, 0.8, 0.75) * back * sheen
     + float3(1.0, 0.97, 0.92) * pow(nh, 220.0) * 1.1 * sheen
     + float3(0.8, 0.75, 0.7) * pow(nh, 10.0) * 0.045 * sheen
-    + gold * fres * 0.10 * sheen
-    + gold * (core * 1.15 + halo + twig + twig2) * mask * pulse * sheen
-    + gold * edge * 0.8 * sheen;
+    + float3(0.62, 0.62, 0.66) * 0.55 * edge * sheen;              // liseré argent discret
   return float4(col * a, a + (1.0 - a) * sh);
 }
 struct VOut { float4 position [[position]]; uint tile [[flat]]; };
@@ -124,18 +82,16 @@ vertex VOut full_vertex(uint vid [[vertex_id]]) {
   VOut o; o.position = float4(q[vid], 0, 1); o.tile = 0; return o;
 }
 fragment float4 full_fragment(VOut in [[stage_in]], constant Params &P [[buffer(0)]],
-                              constant float4 *blobs [[buffer(1)]], constant float *wob [[buffer(2)]],
-                              constant float *seed [[buffer(7)]], constant float4 *shape [[buffer(8)]]) {
+                              constant float4 *blobs [[buffer(1)]], constant float *wob [[buffer(2)]]) {
   float2 p = in.position.xy / P.view.y;
-  float k = 40.0 * P.view.w;
+  float k = 16.0 * P.view.w;                // raccord serré : amas à lobes ronds
   float d = colField(p, P);
-  float best = 1e5, second = 1e5; float3 near = float3(p - P.col.xy, 0.0);
+  float ws = 0.0, rs = 0.0;
   int n = int(P.view.z);
   for (int i = 0; i < n; i++) {
-    float di; float2 lq; d = blobTerm(d, p, blobs[i], wob[i], shape[i], k, di, lq);
-    if (di < best) { second = best; best = di; near = float3(lq, seed[i] * 50.0); } else if (di < second) second = di;
+    d = blobTerm(d, p, blobs[i], wob[i], k, ws, rs);
   }
-  return shade(p, d, near, second - best, P);
+  return shade(p, d, ws > 1e-3 ? rs / ws : 1e5, P);
 }
 // Tuiles (phase D) : une instance par tuile non vide, liste de gouttes par tuile
 vertex VOut tile_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
@@ -148,18 +104,16 @@ vertex VOut tile_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
 }
 fragment float4 tile_fragment(VOut in [[stage_in]], constant Params &P [[buffer(0)]],
                               constant float4 *blobs [[buffer(1)]], constant float *wob [[buffer(2)]],
-                              constant uint2 *ranges [[buffer(5)]], constant ushort *index [[buffer(6)]],
-                              constant float *seed [[buffer(7)]], constant float4 *shape [[buffer(8)]]) {
+                              constant uint2 *ranges [[buffer(5)]], constant ushort *index [[buffer(6)]]) {
   float2 p = in.position.xy / P.view.y;
-  float k = 40.0 * P.view.w;
+  float k = 16.0 * P.view.w;                // raccord serré : amas à lobes ronds
   float d = colField(p, P);
-  float best = 1e5, second = 1e5; float3 near = float3(p - P.col.xy, 0.0);
+  float ws = 0.0, rs = 0.0;
   uint2 rg = ranges[in.tile];
   for (uint j = rg.x; j < rg.x + rg.y; j++) {
-    ushort i = index[j]; float di; float2 lq; d = blobTerm(d, p, blobs[i], wob[i], shape[i], k, di, lq);
-    if (di < best) { second = best; best = di; near = float3(lq, seed[i] * 50.0); } else if (di < second) second = di;
+    ushort i = index[j]; d = blobTerm(d, p, blobs[i], wob[i], k, ws, rs);
   }
-  return shade(p, d, near, second - best, P);
+  return shade(p, d, ws > 1e-3 ? rs / ws : 1e5, P);
 }
 // Koïs (phase C2) : bande de triangles par pose, texture prémultipliée, mélange « over »
 struct KoiVert { float2 pos; float2 uv; };      // pos : points de l'écran, haut-gauche ; uv : texture (ombre : -1 à 1)
@@ -254,14 +208,14 @@ final class PHTiles {
             markRect(sim.geometry.lipRect.insetBy(dx: -margin, dy: -margin), cols: cols, rows: rows)
         }
 
-        // Passe 1a : activation des tuiles pouvant contenir un pixel visible ou son ombre portée (ext(b) + k + 16u + 1).
-        // Passe 1b : affectation des gouttes aux tuiles actives avec portée élargie (ext(b) + 2k + 16u)
-        // afin de couvrir le chaînage de smin, la forme en haricot et l'ombre portée sans activer de tuiles vides.
-        let k = 40.0 * u
-        let shadowPad = 16.0 * u
+        // Passe 1a : activation des tuiles pouvant contenir un pixel visible ou son ombre portée (1.5 r + 56u + 1).
+        // Passe 1b : affectation des gouttes aux tuiles actives avec portée élargie (1.5 r + 72u)
+        // afin de couvrir le chaînage de smin et l'ombre portée sans activer de tuiles vides.
+        let k = 16.0 * u
+        let shadowPad = 40.0 * u
         for i in 0..<blobCount {
             let b = sim.blobs[i]
-            let activeReach = PHSimulation.shapeExtent(b) + k + shadowPad + 1.0
+            let activeReach = 1.5 * b.r + k + shadowPad + 1.0
             let activeBounds = computeBounds(
                 minX: b.p.x - activeReach,
                 maxX: b.p.x + activeReach,
@@ -282,7 +236,7 @@ final class PHTiles {
 
         for i in 0..<blobCount {
             let b = sim.blobs[i]
-            let listReach = PHSimulation.shapeExtent(b) + 2.0 * k + shadowPad
+            let listReach = 1.5 * b.r + 2.0 * k + shadowPad
             let bounds = computeBounds(
                 minX: b.p.x - listReach,
                 maxX: b.p.x + listReach,
@@ -484,8 +438,6 @@ final class PHRenderer {
 
     private var blobBytes = [SIMD4<Float>](repeating: .zero, count: maxBlobs)
     private var wobBytes = [Float](repeating: 0, count: maxBlobs)
-    private var seedBytes = [Float](repeating: 0, count: maxBlobs)
-    private var shapeBytes = [SIMD4<Float>](repeating: SIMD4<Float>(1, 0, 0, 0), count: maxBlobs)
 
     private var koiTextures: [ProviderID: PHKoiTextureSet] = [:]
     private var koiBodyVerts = [PHKoiVert](repeating: PHKoiVert(pos: .zero, uv: .zero), count: (koiSections + 1) * 2)
@@ -657,15 +609,11 @@ final class PHRenderer {
 
         let count = min(sim.blobs.count, Self.maxBlobs)
         let waves = sim.waveAmplitudes()
-        let shapes = sim.blobShapes()
         for i in 0..<count {
             let b = sim.blobs[i]
             let w = waves[i]
             blobBytes[i] = SIMD4<Float>(Float(b.p.x), Float(b.p.y), Float(b.r), w.w3)
             wobBytes[i] = w.wob
-            // PHBlob.seed est tiré dans [0, 1[ (comme dans design.html) ; le shader multiplie par 50.
-            seedBytes[i] = Float(b.seed)
-            shapeBytes[i] = shapes[i]
         }
 
         var params = PHParams(
@@ -673,7 +621,7 @@ final class PHRenderer {
             col: sim.geometry.columnParams,
             lip: sim.geometry.lipParams,
             amt: SIMD4<Float>(Float(sim.colAmt), Float(sim.sheen), Float(sim.geometry.shadowSign), Float(sim.colAmt)),
-            look: SIMD4<Float>(2, 0, 0, 0)
+            look: SIMD4<Float>(0, 0, 0, 0)
         )
 
         let renderScreenSize: CGSize
@@ -744,21 +692,7 @@ final class PHRenderer {
                 hasWob = true
             }
         }
-        var hasSeed = false
-        seedBytes.withUnsafeBytes { raw in
-            if let base = raw.baseAddress, raw.count > 0 {
-                encoder.setFragmentBytes(base, length: raw.count, index: 7)
-                hasSeed = true
-            }
-        }
-        var hasShape = false
-        shapeBytes.withUnsafeBytes { raw in
-            if let base = raw.baseAddress, raw.count > 0 {
-                encoder.setFragmentBytes(base, length: raw.count, index: 8)
-                hasShape = true
-            }
-        }
-        return hasBlobs && hasWob && hasSeed && hasShape
+        return hasBlobs && hasWob
     }
 
     private func encodeKois(
