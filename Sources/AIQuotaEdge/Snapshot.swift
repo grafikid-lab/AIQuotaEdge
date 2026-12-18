@@ -144,23 +144,8 @@ enum Snapshot {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
         // La vraie fenêtre, barre d'onglets comprise, sur deux onglets.
-        let sw = makeSettingsWindow(prefs: prefs, store: store)
-        sw.appearance = NSAppearance(named: .darkAqua)
-        sw.setFrameOrigin(NSPoint(x: -4000, y: -4000))
-        sw.orderFrontRegardless()
-        for i in [0, 4] {
-            (sw.contentViewController as? NSTabViewController)?.selectedTabViewItemIndex = i
-            try? await Task.sleep(nanoseconds: 900_000_000)
-            if let frame = sw.contentView?.superview {
-                frame.layoutSubtreeIfNeeded()
-                if let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
-                    frame.cacheDisplay(in: frame.bounds, to: rep)
-                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/settings-window-\(i).png"))
-                    print("écrit \(dir)/settings-window-\(i).png")
-                }
-            }
-        }
-        sw.orderOut(nil)
+        await renderSettingsWindow(prefs: prefs, store: store, tabs: [0: "\(dir)/settings-window-0.png",
+                                                                      4: "\(dir)/settings-window-4.png"])
 
         // Chaque onglet à sa taille réelle, puis haut de 2000 pour voir tout le contenu.
         for tab in SettingsTab.allCases {
@@ -205,6 +190,17 @@ enum Snapshot {
         prefs.hiddenHosts = []
         prefs.pinnedSessions = []
         for (id, s) in Promo.states { store.overrideForSnapshot(id, s) }
+        // Coûts, tokens et forfaits de démonstration : aucun chiffre réel dans les images publiées.
+        let savedExtras = (store.costs, store.tokens, store.detectedPlans)
+        defer { store.overrideExtrasForSnapshot(costs: savedExtras.0, tokens: savedExtras.1, plans: savedExtras.2) }
+        func demoExtras() {
+            store.overrideExtrasForSnapshot(
+                costs: Promo.costs,
+                tokens: [.vibe: TokenCount(tokens: 1_240_000, since: Date().addingTimeInterval(-7 * 86400))],
+                plans: Promo.plans.merging([.vibe: "Pro"]) { a, _ in a })
+        }
+        demoExtras()
+        store.overrideForSnapshot(.vibe, .noLimits("Budget du forfait non lisible sur ce Mac : seule l'app Vibe le connaît, par ta connexion Mistral."))
         // Cursor n'enregistre pas ses limites sur le Mac : l'app montre un anneau vide, comme ici.
         store.overrideForSnapshot(.cursor, .noLimits("Limites non lisibles : Cursor ne les enregistre pas sur ce Mac."))
 
@@ -316,6 +312,38 @@ enum Snapshot {
             .background(Color(hex: "#0A0A0A"))
         write(rows, to: "\(dir)/s-rows.png", px: 3)
 
+        // Images du README (docs/) : fond dégradé, valeurs de démonstration.
+        let docs = "\(dir)/docs"
+        try? FileManager.default.createDirectory(atPath: docs, withIntermediateDirectories: true)
+        prefs.showSessions = true
+        func doc(_ name: String, edge: DockEdge, _ setup: (PanelState) -> Void = { _ in }) {
+            demoExtras()
+            prefs.edge = edge
+            let st = PanelState()
+            st.sessionsPinned = false
+            st.sessionsExpanded = false
+            setup(st)
+            let L = EdgeLayout(s: 1, n: prefs.activeProviders.count, edge: edge, sessions: true)
+            let view = ZStack(alignment: edge == .top ? .top : .topTrailing) {
+                Backdrop()
+                EdgeView(prefs: prefs, store: store, panel: st, openSettings: {})
+                    .transaction { $0.animation = nil }
+                    .frame(width: L.width, height: L.height)
+                    .padding(.top, edge == .top ? 24 : 0)
+            }
+            .frame(width: edge == .top ? L.width + 80 : 520, height: edge == .top ? L.height + 60 : L.height + 40)
+            write(view, to: "\(docs)/\(name).png")
+        }
+        // Images du GIF : même cadre, une étape par image.
+        doc("gif-01", edge: .right)
+        for (i, id) in ProviderID.allCases.enumerated() { doc("gif-\(String(format: "%02d", i + 2))-\(id.rawValue)", edge: .right) { $0.hovered = id } }
+        doc("gif-08-sessions", edge: .right) { $0.sessionsHovered = true; $0.hoveredSessionRow = "reel-3"; $0.lastSessionRow = "reel-3" }
+        doc("gif-09-pinned", edge: .right) { $0.sessionsPinned = true; $0.hovered = .claude }
+        doc("top-claude", edge: .top) { $0.hovered = .claude }
+        prefs.edge = .right
+        demoExtras()
+        await renderSettingsWindow(prefs: prefs, store: store, tabs: [0: "\(docs)/settings.png"])
+
         // Réglages des sessions : inactives gardées 12 h, 2 h, 3 jours, puis « Seulement en travail ».
         prefs.showSessions = true
         for (name, only, hours) in [("set-12h", false, 12), ("set-2h", false, 2), ("set-3j", false, 72), ("set-active", true, 72)] {
@@ -323,6 +351,27 @@ enum Snapshot {
             prefs.sessionWindowHours = hours
             await renderSettings(.sessions, prefs: prefs, store: store, to: "\(dir)/\(name).png")
         }
+    }
+
+    /// La fenêtre des réglages entière (barre d'onglets comprise), hors écran, un PNG par onglet demandé.
+    private static func renderSettingsWindow(prefs: Prefs, store: UsageStore, tabs: [Int: String]) async {
+        let sw = makeSettingsWindow(prefs: prefs, store: store)
+        sw.appearance = NSAppearance(named: .darkAqua)
+        sw.setFrameOrigin(NSPoint(x: -4000, y: -4000))
+        sw.orderFrontRegardless()
+        for (i, path) in tabs.sorted(by: { $0.key < $1.key }) {
+            (sw.contentViewController as? NSTabViewController)?.selectedTabViewItemIndex = i
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            if let frame = sw.contentView?.superview {
+                frame.layoutSubtreeIfNeeded()
+                if let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
+                    frame.cacheDisplay(in: frame.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                    print("écrit \(path)")
+                }
+            }
+        }
+        sw.orderOut(nil)
     }
 
     /// Les contrôles AppKit du Form ne passent pas par ImageRenderer : vraie fenêtre hors écran.

@@ -8,6 +8,11 @@ Panneau natif macOS, collé au bord de l'écran (gauche, droite, ou en barre sou
 
 Vidéos en haute définition (MP4) : [la présentation](docs/video/promo.mp4) (28 s) · [les quotas](docs/video/quotas.mp4) (40 s) · [les sessions](docs/video/sessions.mp4) (38 s)
 
+<p>
+<img src="docs/panel-top.png" width="560" alt="Le panneau en barre sous la barre des menus, bulle de Claude Code ouverte">
+<img src="docs/settings.png" width="260" alt="Réglages en onglets : Services, Ouvrir, Sessions, Panneau, Général">
+</p>
+
 - Un anneau par service, aux couleurs de la marque ; survol : fenêtres 5 h et semaine, remise à zéro, coût de la semaine en équivalent API.
 - Clic sur le nom : ouvre l'app du service. Glisser le panneau pour le déplacer le long du bord.
 - Tout est lu en local ou par les CLI officielles ; l'app ne lit aucun jeton.
@@ -104,7 +109,7 @@ Sources, lues en local et en lecture seule (formats internes, non documentés) :
 - Survol d'un anneau : bulle de détail (5 h, semaine, coût de la semaine).
 - Glisser le noir du panneau vers le haut ou le bas : déplace le panneau le long du bord (la bulle ouverte suit ; position gardée, même réglage que « Hauteur »). En haut, la barre se glisse de gauche à droite (réglage « Position ») ; sa bulle et la liste des sessions descendent sous l'anneau, et rentrée elle ne laisse qu'une bande de repères sous la barre des menus (sous l'encoche si la barre des menus est masquée).
 - Clic sur un anneau, sur le nom du service ou sur l'icône à côté : ouvre l'app associée (ChatGPT, Claude, Antigravity, github.com/settings/copilot, Cursor par défaut ; modifiable dans les réglages).
-- Roue dentée ou icône de la barre de menus : réglages, en cinq onglets. **Services** : services affichés, couleurs, groupe Antigravity, ce que montre l'anneau. **Ouvrir** : l'app ouverte par chaque service. **Sessions** : liste des sessions et logiciels affichés. **Panneau** : bord (gauche, haut ou droite), hauteur ou position, taille, rentrée auto. **Général** : fréquence de lecture, mises à jour, ouverture à la connexion.
+- Roue dentée ou icône de la barre de menus : réglages, en cinq onglets. **Services** : services affichés, couleurs, groupe Antigravity, ce que montre l'anneau. **Ouvrir** : l'app ouverte par chaque service. **Sessions** : liste des sessions et logiciels affichés. **Panneau** : bord (gauche, haut ou droite), hauteur ou position, taille, rentrée auto, pause huile (rappel de pause où le panneau se liquéfie, désactivé par défaut). **Général** : fréquence de lecture, mises à jour, ouverture à la connexion.
 - `AIQuotaEdge --update` : cherche et installe la dernière version publiée.
 - `AIQuotaEdge --icon <dossier>` : redessine l'icône en PNG (16 à 1024 px) ; `iconutil` en fait `Resources/AppIcon.icns`.
 - `AIQuotaEdge --promo <sortie.mp4>` : regénère la vidéo de présentation (valeurs de démonstration, ffmpeg requis).

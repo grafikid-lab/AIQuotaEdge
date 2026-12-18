@@ -33,7 +33,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .services: 620
         case .open: 340
         case .sessions: 640
-        case .panel: 350
+        case .panel: 620
         case .general: 590
         }
     }
@@ -271,6 +271,8 @@ private struct PanelSettings: View {
                 Toggle("Rentrer dans le bord quand la souris s'éloigne", isOn: $prefs.autoRetract)
             }
 
+            PauseHuileSection()
+
         }
     }
 }
@@ -322,7 +324,6 @@ private struct GeneralSettings: View {
                 }
             }
 
-            PauseHuileSection()
             Section("Système") {
                 Toggle("Ouvrir à l'ouverture de session", isOn: Binding(
                     get: { login.enabled }, set: { login.set($0) }))

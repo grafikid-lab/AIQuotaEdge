@@ -195,6 +195,10 @@ final class UsageStore: ObservableObject {
 
     /// Mode snapshot uniquement : force un état pour rendre les cas limites.
     func overrideForSnapshot(_ id: ProviderID, _ s: ProviderState) { states[id] = s }
+    func overrideExtrasForSnapshot(costs: [ProviderID: CostEstimate], tokens: [ProviderID: TokenCount],
+                                   plans: [ProviderID: String]) {
+        self.costs = costs; self.tokens = tokens; detectedPlans = plans
+    }
 
     private var agyRunning = false
     private var agyLast: Date?
