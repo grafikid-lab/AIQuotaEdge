@@ -126,13 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func openSettings() {
         if settingsWindow == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 640),
-                             styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                             backing: .buffered, defer: false)
-            w.title = "Réglages d'AI Quota Edge"
-            w.isReleasedWhenClosed = false
-            w.contentView = NSHostingView(rootView: SettingsView(prefs: .shared, store: .shared))
-            w.setContentSize(NSSize(width: 500, height: 640))
+            let w = makeSettingsWindow(prefs: .shared, store: .shared)
             w.center()
             settingsWindow = w
         }

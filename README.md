@@ -80,7 +80,7 @@ Un anneau en tête de colonne, découpé en une part par session ouverte, compte
 | Vibe (app) | la session (`lechat://code/<id>`) ; une session du CLI `vibe` est listée tant que le CLI tourne, et s'ouvre comme une session de terminal |
 | Autre app (Ghostty, Warp…) | l'app |
 
-Ouvrir une session qui t'attend la fait passer en inactive. Un clic sur l'anneau des sessions épingle la liste ouverte. Une punaise garde une session en tête ; « + N autres » déplie la liste (20 au plus, avec défilement). Réglages : seulement les sessions en travail et en attente, et durée pendant laquelle une session inactive reste listée (2 h à 3 jours). En tête de liste, une pastille par logiciel filtre les sessions (même choix que dans les réglages). Réglages, section « Afficher les sessions de » : une case par logiciel (Codex, Claude Code, Antigravity et Vibe d'office, les autres dès leur première session) masque ses sessions ; « Règles personnelles » ouvre `~/Library/Application Support/AIQuotaEdge/hosts.json`, où chacun nomme un logiciel non reconnu et dit comment l'ouvrir :
+Ouvrir une session qui t'attend la fait passer en inactive. Un clic sur l'anneau des sessions épingle la liste ouverte. Une punaise garde une session en tête ; « + N autres » déplie la liste (20 au plus, avec défilement). Réglages : seulement les sessions en travail et en attente, et durée pendant laquelle une session inactive reste listée (2 h à 3 jours). En tête de liste, une pastille par logiciel filtre les sessions (même choix que dans les réglages). Réglages, onglet Sessions, section « Afficher les sessions de » : une case par logiciel (Codex, Claude Code, Antigravity et Vibe d'office, les autres dès leur première session) masque ses sessions ; « Règles personnelles » ouvre `~/Library/Application Support/AIQuotaEdge/hosts.json`, où chacun nomme un logiciel non reconnu et dit comment l'ouvrir :
 
 ```json
 { "hosts": [
@@ -104,7 +104,7 @@ Sources, lues en local et en lecture seule (formats internes, non documentés) :
 - Survol d'un anneau : bulle de détail (5 h, semaine, coût de la semaine).
 - Glisser le noir du panneau vers le haut ou le bas : déplace le panneau le long du bord (la bulle ouverte suit ; position gardée, même réglage que « Hauteur »). En haut, la barre se glisse de gauche à droite (réglage « Position ») ; sa bulle et la liste des sessions descendent sous l'anneau, et rentrée elle ne laisse qu'une bande de repères sous la barre des menus (sous l'encoche si la barre des menus est masquée).
 - Clic sur un anneau, sur le nom du service ou sur l'icône à côté : ouvre l'app associée (ChatGPT, Claude, Antigravity, github.com/settings/copilot, Cursor par défaut ; modifiable dans les réglages).
-- Roue dentée ou icône de la barre de menus : réglages (bord : gauche, haut ou droite ; hauteur ou position, taille, rentrée auto, couleurs, services, fréquence).
+- Roue dentée ou icône de la barre de menus : réglages, en cinq onglets. **Services** : services affichés, couleurs, groupe Antigravity, ce que montre l'anneau. **Ouvrir** : l'app ouverte par chaque service. **Sessions** : liste des sessions et logiciels affichés. **Panneau** : bord (gauche, haut ou droite), hauteur ou position, taille, rentrée auto. **Général** : fréquence de lecture, mises à jour, ouverture à la connexion.
 - `AIQuotaEdge --update` : cherche et installe la dernière version publiée.
 - `AIQuotaEdge --icon <dossier>` : redessine l'icône en PNG (16 à 1024 px) ; `iconutil` en fait `Resources/AppIcon.icns`.
 - `AIQuotaEdge --promo <sortie.mp4>` : regénère la vidéo de présentation (valeurs de démonstration, ffmpeg requis).
@@ -112,7 +112,7 @@ Sources, lues en local et en lecture seule (formats internes, non documentés) :
 
 ## Mises à jour
 
-Réglages, section « Mises à jour » : version installée, recherche automatique (une fois par jour, désactivable) et bouton « Rechercher ». Quand une version plus récente est publiée, le bouton « Mettre à jour et relancer » apparaît, et le menu de la barre l'annonce.
+Réglages, onglet Général, section « Mises à jour » : version installée, recherche automatique (une fois par jour, désactivable) et bouton « Rechercher ». Quand une version plus récente est publiée, le bouton « Mettre à jour et relancer » apparaît, et le menu de la barre l'annonce.
 
 L'installation ne se fait que sur clic. L'app lit la dernière release de ce dépôt sur l'API GitHub, télécharge `AIQuotaEdge.zip` et `AIQuotaEdge.zip.sha256`, refuse l'archive si l'empreinte ne correspond pas, vérifie l'identifiant du paquet, la version et la signature, remplace l'app à son emplacement puis la relance. Les réglages sont conservés. Connexions réseau de l'app elle-même : ces requêtes à GitHub et la liste des prix. Les limites passent par `claude`, `codex`, `agy` et `gh`, avec leurs propres connexions.
 
