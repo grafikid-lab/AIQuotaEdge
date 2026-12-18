@@ -1,20 +1,22 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
 import Metal
 import SwiftUI
 import simd
 
-// MARK: - Shader Metal (source exacte du plan, § Shader Metal)
+// MARK: - Shader Metal (source exacte du plan, Phase C2)
 
 enum PHShader {
     static let source: String = """
 #include <metal_stdlib>
 using namespace metal;
-struct Params { float4 view; float4 col; float4 lip; float4 amt; };
+struct Params { float4 view; float4 col; float4 lip; float4 amt; float4 look; };
 // view : x temps (s), y pixels par point, z nombre de gouttes, w u = s / 0.9
 // col, lip : centre x, y ; demi-largeur, demi-hauteur (pt, haut-gauche)
 // amt : x colAmt, y sheen, z signe de l'ombre (+1 bord droit, -1 bord gauche), w ombre (= colAmt)
+// look : x détail des veines (2 toutes, 1 sans ramures fines, 0 veine maîtresse seule) ; y, z, w à 0
 static float sdBox(float2 p, float2 b, float r) { float2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
 static float smin(float a, float b, float k) { float h = max(k - abs(a - b), 0.0) / k; return min(a, b) - h * h * k * 0.25; }
 static float colField(float2 p, constant Params &P) {
@@ -24,9 +26,27 @@ static float colField(float2 p, constant Params &P) {
   float dl = sdBox(p - P.lip.xy, P.lip.zw, 7.0 * u);
   return smin(dc, dl, 26.0 * u) + (1.0 - P.amt.x) * 140.0 * u;
 }
+// Bruit et veines (prototype design.html, style A)
+static float hash2(float2 p) { p = fract(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+static float vnoise(float2 p) {
+  float2 i = floor(p), f = fract(p); float2 w = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash2(i), hash2(i + float2(1, 0)), w.x), mix(hash2(i + float2(0, 1)), hash2(i + float2(1, 1)), w.x), w.y);
+}
+// Bords d'un Voronoï déformé : 0 sur la veine
+static float veins(float2 p) {
+  float2 w = p + 1.4 * float2(vnoise(p * 0.8 + 3.1), vnoise(p * 0.8 - 7.4)) + 0.45 * float2(vnoise(p * 2.3 + 1.7), vnoise(p * 2.3 - 4.2));
+  float2 i = floor(w), f = fract(w); float d1 = 8.0, d2 = 8.0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    float2 g = float2(x, y); float2 r = g + float2(hash2(i + g), hash2(i + g + 17.3)) - f; float dd = dot(r, r);
+    if (dd < d1) { d2 = d1; d1 = dd; } else if (dd < d2) d2 = dd;
+  }
+  return sqrt(d2) - sqrt(d1);
+}
 // b : x, y, rayon, amplitude sin 3θ ; wob : amplitude cos 2θ (calculées côté CPU)
-static float blobTerm(float d, float2 p, float4 b, float wob, float k) {
+// di : distance à cette goutte seule (1e5 si trop loin), pour la goutte la plus proche et la couture
+static float blobTerm(float d, float2 p, float4 b, float wob, float k, thread float &di) {
   float2 q = p - b.xy; float l = length(q);
+  di = 1e5;
   if (l - b.z * 1.5 - k > d) return d;          // trop loin : sans effet sur le résultat
   float rr = b.z;
   if (b.w != 0.0 || wob != 0.0) {
@@ -35,28 +55,58 @@ static float blobTerm(float d, float2 p, float4 b, float wob, float k) {
     float c2 = v.x * v.x - v.y * v.y;
     rr *= 1.0 + s3 * b.w + c2 * wob;
   }
-  return smin(d, l - rr, k);
+  di = l - rr;
+  return smin(d, di, k);
 }
-static float4 shade(float2 p, float d, constant Params &P) {
+// near : xy position dans le repère de la goutte la plus proche (pt), z sa graine × 50 ; seam : écart entre les deux plus proches
+static float4 shade(float2 p, float d, float3 near, float seam, constant Params &P) {
   float t = P.view.x, ppp = P.view.y, u = P.view.w, sheen = P.amt.y;
-  float tt = clamp(-d / (22.0 * u), 0.0, 1.0);
+  float depth = 38.0 * u;
+  float tt = clamp(-d / depth, 0.0, 1.0);
   float h = sqrt(1.0 - (1.0 - tt) * (1.0 - tt));
-  float g = 22.0 * u * 0.55 * ppp;
-  float3 n = normalize(float3(-dfdx(h) * g, -dfdy(h) * g, 1.0));   // dérivées avant tout retour
+  // Normale : pente de h calculée au pixel, gradient de d (lent) pris au quad : pas de blocs de 2 px dans les reflets
+  float2 gd = float2(dfdx(d), dfdy(d)) * ppp; float gl = length(gd);   // dérivées avant tout retour
+  float slope = tt < 1.0 ? min((1.0 - tt) / max(h, 1e-4), 12.0) : 0.0;
+  float3 n = normalize(float3(gd * (0.55 * slope), 1.0));
+  float dOff = gl > 1e-4 ? d - dot(gd / gl, float2(7.0, 12.0) * u) : d;
   float sh = 0.0;
   if (P.amt.w > 0.01) { float ds = colField(p - float2(-4.0 * u * P.amt.z, 10.0 * u), P); sh = 0.45 * P.amt.w * (1.0 - smoothstep(-8.0 * u, 20.0 * u, ds)); }
+  if (d > 0.0) sh = max(sh, 0.62 * sheen * (1.0 - smoothstep(-8.0 * u, 34.0 * u, dOff)));   // ombre portée vers le bas à droite
   float a = 1.0 - smoothstep(-0.7 / ppp, 0.7 / ppp, d);
-  if (a <= 0.0 && sh <= 0.002) return float4(0.0);
+  if (quad_all(a <= 0.0 && sh <= 0.002)) return float4(0.0);       // quad entier vide : les fwidth plus bas restent définis
+  float2 q = near.xy * (0.0065 / u) + near.z;
+  q += 0.05 * float2(sin(t * 0.21 + near.z), cos(t * 0.17 + near.z * 0.7));
+  float detail = P.look.x;
+  float v1 = veins(q);
+  float v2 = detail >= 1.0 ? veins(q * 2.7 + 11.0) : 1.0;
+  float v3 = detail >= 2.0 ? veins(q * 6.1 - 3.0) : 1.0;
+  float f1 = fwidth(v1) + 1e-5, f2 = fwidth(v2) + 1e-5, f3 = fwidth(v3) + 1e-5;
+  float keep = smoothstep(0.30, 0.55, vnoise(q * 0.9 + 5.0));
+  float core = (1.0 - smoothstep(0.0, f1 * 1.1, v1)) * keep;
+  float halo = (1.0 - smoothstep(0.0, f1 * 5.0, v1)) * keep * 0.28;
+  float twig = (1.0 - smoothstep(0.0, f2 * 0.9, v2)) * (1.0 - smoothstep(0.0, 0.16, v1)) * keep * 0.8;
+  float twig2 = (1.0 - smoothstep(0.0, f3 * 0.8, v3)) * (1.0 - smoothstep(0.0, 0.09, v1)) * keep * 0.5;
+  float mask = smoothstep(0.06, 0.35, tt) * smoothstep(4.0 * u, 22.0 * u, seam);
+  float pulse = 0.78 + 0.22 * sin(t * 1.1 + q.x * 2.3 + q.y * 1.7);
   float3 Ld = normalize(float3(-0.55, -0.65, 0.9));                // lumière du haut à gauche, y vers le bas
-  float spec = pow(max(dot(n, normalize(Ld + float3(0, 0, 1))), 0.0), 70.0);
-  float rim = (1.0 - tt) * (1.0 - tt);
-  float drift = 0.18 * sin(t * 0.35 + p.x * 0.004 + p.y * 0.003);
-  float3 film = 0.5 + 0.5 * cos(6.2831 * (float3(0.0, 0.33, 0.67) + (1.0 - tt) * 1.4 + drift + t * 0.02));
-  float m = sin(p.x * 0.011 + sin(p.y * 0.009 + t * 0.35) * 2.2 + t * 0.18) * sin(p.y * 0.008 - t * 0.13 + sin(p.x * 0.006) * 1.6);
-  float3 film2 = 0.5 + 0.5 * cos(6.2831 * (float3(0.0, 0.33, 0.67) + m * 0.7 + t * 0.03));
-  float3 col = float3(0.035, 0.035, 0.04) + film * rim * 0.42 * sheen + film2 * 0.06 * smoothstep(0.35, 1.0, abs(m)) * tt * sheen + float3(spec) * 0.65 * sheen;
-  float alpha = a * mix(1.0, 0.95, sheen);
-  return float4(col * alpha, alpha + (1.0 - alpha) * sh);
+  float nh = max(dot(n, normalize(Ld + float3(0, 0, 1))), 0.0);
+  float fres = pow(1.0 - max(n.z, 0.0), 2.5);
+  float edge = smoothstep(-1.9, -0.7, d) * (1.0 - smoothstep(-0.7, 0.45, d));   // liseré d'or, en points
+  float2 n2 = n.xy / max(length(n.xy), 1e-3);
+  float facing = dot(n2, normalize(Ld.xy));
+  float zone = smoothstep(0.015, 0.06, tt) * (1.0 - smoothstep(0.16, 0.34, tt));
+  float crescent = zone * smoothstep(0.55, 0.93, facing);
+  float back = zone * smoothstep(0.75, 0.97, -facing) * 0.25;      // reflet secondaire en contre-jour
+  float3 gold = float3(1.0, 0.64, 0.25);
+  float3 col = mix(float3(0.035, 0.035, 0.04), float3(0.008, 0.007, 0.006), sheen)   // encre du panneau au repos
+    + float3(1.0) * crescent * 0.9 * sheen
+    + float3(0.85, 0.8, 0.75) * back * sheen
+    + float3(1.0, 0.97, 0.92) * pow(nh, 220.0) * 1.1 * sheen
+    + float3(0.8, 0.75, 0.7) * pow(nh, 10.0) * 0.045 * sheen
+    + gold * fres * 0.10 * sheen
+    + gold * (core * 1.15 + halo + twig + twig2) * mask * pulse * sheen
+    + gold * edge * 0.8 * sheen;
+  return float4(col * a, a + (1.0 - a) * sh);
 }
 struct VOut { float4 position [[position]]; uint tile [[flat]]; };
 // Plein écran (référence, phase C ; AIQUOTAEDGE_PAUSE_TILES=0 ensuite)
@@ -65,13 +115,18 @@ vertex VOut full_vertex(uint vid [[vertex_id]]) {
   VOut o; o.position = float4(q[vid], 0, 1); o.tile = 0; return o;
 }
 fragment float4 full_fragment(VOut in [[stage_in]], constant Params &P [[buffer(0)]],
-                              constant float4 *blobs [[buffer(1)]], constant float *wob [[buffer(2)]]) {
+                              constant float4 *blobs [[buffer(1)]], constant float *wob [[buffer(2)]],
+                              constant float *seed [[buffer(7)]]) {
   float2 p = in.position.xy / P.view.y;
   float k = 40.0 * P.view.w;
   float d = colField(p, P);
+  float best = 1e5, second = 1e5; float3 near = float3(p - P.col.xy, 0.0);
   int n = int(P.view.z);
-  for (int i = 0; i < n; i++) d = blobTerm(d, p, blobs[i], wob[i], k);
-  return shade(p, d, P);
+  for (int i = 0; i < n; i++) {
+    float di; d = blobTerm(d, p, blobs[i], wob[i], k, di);
+    if (di < best) { second = best; best = di; near = float3(p - blobs[i].xy, seed[i] * 50.0); } else if (di < second) second = di;
+  }
+  return shade(p, d, near, second - best, P);
 }
 // Tuiles (phase D) : une instance par tuile non vide, liste de gouttes par tuile
 vertex VOut tile_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
@@ -84,13 +139,31 @@ vertex VOut tile_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
 }
 fragment float4 tile_fragment(VOut in [[stage_in]], constant Params &P [[buffer(0)]],
                               constant float4 *blobs [[buffer(1)]], constant float *wob [[buffer(2)]],
-                              constant uint2 *ranges [[buffer(5)]], constant ushort *index [[buffer(6)]]) {
+                              constant uint2 *ranges [[buffer(5)]], constant ushort *index [[buffer(6)]],
+                              constant float *seed [[buffer(7)]]) {
   float2 p = in.position.xy / P.view.y;
   float k = 40.0 * P.view.w;
   float d = colField(p, P);
+  float best = 1e5, second = 1e5; float3 near = float3(p - P.col.xy, 0.0);
   uint2 rg = ranges[in.tile];
-  for (uint j = rg.x; j < rg.x + rg.y; j++) { ushort i = index[j]; d = blobTerm(d, p, blobs[i], wob[i], k); }
-  return shade(p, d, P);
+  for (uint j = rg.x; j < rg.x + rg.y; j++) {
+    ushort i = index[j]; float di; d = blobTerm(d, p, blobs[i], wob[i], k, di);
+    if (di < best) { second = best; best = di; near = float3(p - blobs[i].xy, seed[i] * 50.0); } else if (di < second) second = di;
+  }
+  return shade(p, d, near, second - best, P);
+}
+// Koïs (phase C2) : bande de triangles par pose, texture prémultipliée, mélange « over »
+struct KoiVert { float2 pos; float2 uv; };      // pos : points de l'écran, haut-gauche ; uv : texture (ombre : -1 à 1)
+struct KoiOut { float4 position [[position]]; float2 uv; };
+vertex KoiOut koi_vertex(uint vid [[vertex_id]], constant KoiVert *v [[buffer(0)]], constant float2 &screenPt [[buffer(4)]]) {
+  float2 pt = v[vid].pos;
+  KoiOut o; o.position = float4(pt.x / screenPt.x * 2.0 - 1.0, 1.0 - pt.y / screenPt.y * 2.0, 0, 1); o.uv = v[vid].uv; return o;
+}
+// look : x opacité, y 0 texture du koï, 1 ombre douce (ellipse noire 42 % au centre, nulle au bord)
+fragment float4 koi_fragment(KoiOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant float2 &look [[buffer(0)]]) {
+  constexpr sampler s(filter::linear, mip_filter::linear, address::clamp_to_edge);
+  if (look.y > 0.5) return float4(0.0, 0.0, 0.0, 0.42 * look.x * max(1.0 - length(in.uv), 0.0));
+  return tex.sample(s, in.uv) * look.x;
 }
 """
 }
@@ -172,13 +245,14 @@ final class PHTiles {
             markRect(sim.geometry.lipRect.insetBy(dx: -margin, dy: -margin), cols: cols, rows: rows)
         }
 
-        // Passe 1a : activation des tuiles pouvant contenir un pixel visible (influence 1.5 r + 40u + 1 pt).
-        // Passe 1b : affectation des gouttes aux seules tuiles actives avec portée élargie (1.5 r + 80u)
-        // afin de couvrir le chaînage de smin entre plusieurs gouttes voisines sans activer de tuiles vides.
+        // Passe 1a : activation des tuiles pouvant contenir un pixel visible ou son ombre portée (1.5 r + k + 16u + 1).
+        // Passe 1b : affectation des gouttes aux tuiles actives avec portée élargie (1.5 r + 2k + 16u)
+        // afin de couvrir le chaînage de smin et l'ombre portée sans activer de tuiles vides.
         let k = 40.0 * u
+        let shadowPad = 16.0 * u
         for i in 0..<blobCount {
             let b = sim.blobs[i]
-            let activeReach = 1.5 * b.r + k + 1.0
+            let activeReach = 1.5 * b.r + k + shadowPad + 1.0
             let activeBounds = computeBounds(
                 minX: b.p.x - activeReach,
                 maxX: b.p.x + activeReach,
@@ -199,7 +273,7 @@ final class PHTiles {
 
         for i in 0..<blobCount {
             let b = sim.blobs[i]
-            let listReach = 1.5 * b.r + 2.0 * k
+            let listReach = 1.5 * b.r + 2.0 * k + shadowPad
             let bounds = computeBounds(
                 minX: b.p.x - listReach,
                 maxX: b.p.x + listReach,
@@ -368,15 +442,32 @@ struct PHParams {
     var col: SIMD4<Float>
     var lip: SIMD4<Float>
     var amt: SIMD4<Float>
+    var look: SIMD4<Float>
 }
 
-/// Compile le shader Metal à l'exécution et encode le rendu en tuiles (ou plein écran) de l'encre.
+/// Sommet d'un bandeau de koï ou de son ombre (aligné sur KoiVert dans le shader).
+struct PHKoiVert {
+    var pos: SIMD2<Float>
+    var uv: SIMD2<Float>
+}
+
+/// Jeu des trois poses mipmappées d'un koï pour un service.
+struct PHKoiTextureSet {
+    let gauche: MTLTexture
+    let centre: MTLTexture
+    let droite: MTLTexture
+}
+
+/// Compile le shader Metal à l'exécution et encode le rendu de l'encre et des koïs dans la même passe.
 final class PHRenderer {
     static let maxBlobs = 64
+    private static let koiSections = 24
+    private static let sRGB: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     let device: MTLDevice
     let fullPipeline: MTLRenderPipelineState
     let tilePipeline: MTLRenderPipelineState
+    let koiPipeline: MTLRenderPipelineState
     let tiles: PHTiles
 
     /// Rendu en tuiles actif par défaut ; AIQUOTAEDGE_PAUSE_TILES=0 force le plein écran.
@@ -384,6 +475,11 @@ final class PHRenderer {
 
     private var blobBytes = [SIMD4<Float>](repeating: .zero, count: maxBlobs)
     private var wobBytes = [Float](repeating: 0, count: maxBlobs)
+    private var seedBytes = [Float](repeating: 0, count: maxBlobs)
+
+    private var koiTextures: [ProviderID: PHKoiTextureSet] = [:]
+    private var koiBodyVerts = [PHKoiVert](repeating: PHKoiVert(pos: .zero, uv: .zero), count: (koiSections + 1) * 2)
+    private var koiShadowVerts = [PHKoiVert](repeating: PHKoiVert(pos: .zero, uv: .zero), count: 4)
 
     init?(device: MTLDevice) {
         self.device = device
@@ -394,7 +490,9 @@ final class PHRenderer {
             guard let fullV = library.makeFunction(name: "full_vertex"),
                   let fullF = library.makeFunction(name: "full_fragment"),
                   let tileV = library.makeFunction(name: "tile_vertex"),
-                  let tileF = library.makeFunction(name: "tile_fragment")
+                  let tileF = library.makeFunction(name: "tile_fragment"),
+                  let koiV = library.makeFunction(name: "koi_vertex"),
+                  let koiF = library.makeFunction(name: "koi_fragment")
             else {
                 Self.writeShaderError("fonctions vertex/fragment introuvables")
                 return nil
@@ -412,15 +510,132 @@ final class PHRenderer {
             tileDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
             tileDesc.colorAttachments[0].isBlendingEnabled = false
 
+            let koiDesc = MTLRenderPipelineDescriptor()
+            koiDesc.vertexFunction = koiV
+            koiDesc.fragmentFunction = koiF
+            koiDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            koiDesc.colorAttachments[0].isBlendingEnabled = true
+            koiDesc.colorAttachments[0].rgbBlendOperation = .add
+            koiDesc.colorAttachments[0].alphaBlendOperation = .add
+            koiDesc.colorAttachments[0].sourceRGBBlendFactor = .one
+            koiDesc.colorAttachments[0].sourceAlphaBlendFactor = .one
+            koiDesc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+            koiDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+
             self.fullPipeline = try device.makeRenderPipelineState(descriptor: fullDesc)
             self.tilePipeline = try device.makeRenderPipelineState(descriptor: tileDesc)
+            self.koiPipeline = try device.makeRenderPipelineState(descriptor: koiDesc)
         } catch {
             Self.writeShaderError(error.localizedDescription)
             return nil
         }
     }
 
-    /// Encode une passe de rendu (en tuiles par défaut, ou plein écran si demandé) pour l'état courant.
+    /// Charge une fois les textures mipmappées des koïs demandés depuis le paquet d'application.
+    func loadKoiTextures(for providers: [ProviderID], commandQueue: MTLCommandQueue) {
+        koiTextures.removeAll(keepingCapacity: true)
+        var toMipmap: [MTLTexture] = []
+        toMipmap.reserveCapacity(providers.count * 3)
+
+        for id in providers {
+            guard let gauche = loadSingleKoiTexture(provider: id, pose: "gauche"),
+                  let centre = loadSingleKoiTexture(provider: id, pose: "centre"),
+                  let droite = loadSingleKoiTexture(provider: id, pose: "droite")
+            else {
+                Self.writeKoiMissingError(id)
+                continue
+            }
+            koiTextures[id] = PHKoiTextureSet(gauche: gauche, centre: centre, droite: droite)
+            toMipmap.append(gauche)
+            toMipmap.append(centre)
+            toMipmap.append(droite)
+        }
+
+        if !toMipmap.isEmpty,
+           let cmd = commandQueue.makeCommandBuffer(),
+           let blit = cmd.makeBlitCommandEncoder() {
+            for tex in toMipmap {
+                blit.generateMipmaps(for: tex)
+            }
+            blit.endEncoding()
+            cmd.commit()
+            cmd.waitUntilCompleted()
+        }
+    }
+
+    /// Libère les textures des koïs en fin de pause.
+    func releaseKoiTextures() {
+        koiTextures.removeAll()
+    }
+
+    /// Indique si le corps illustré du koï est disponible pour ce service.
+    func hasKoi(for provider: ProviderID) -> Bool {
+        koiTextures[provider] != nil
+    }
+
+    private func loadSingleKoiTexture(provider: ProviderID, pose: String) -> MTLTexture? {
+        let subdir = "pause-huile/koi/\(provider.rawValue)"
+        guard let url = Bundle.main.url(forResource: pose, withExtension: "png", subdirectory: subdir),
+              let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(src, 0, nil)
+        else {
+            return nil
+        }
+
+        let w = cgImage.width
+        let h = cgImage.height
+        guard w > 0 && h > 0 else { return nil }
+
+        let bytesPerRow = w * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * h)
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+
+        let drawn: Bool = pixels.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress,
+                  let ctx = CGContext(
+                      data: base,
+                      width: w,
+                      height: h,
+                      bitsPerComponent: 8,
+                      bytesPerRow: bytesPerRow,
+                      space: Self.sRGB,
+                      bitmapInfo: bitmapInfo.rawValue
+                  )
+            else {
+                return false
+            }
+            ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return nil }
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm,
+            width: w,
+            height: h,
+            mipmapped: true
+        )
+        desc.usage = .shaderRead
+        desc.storageMode = .shared
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+
+        var uploaded = false
+        pixels.withUnsafeBytes { raw in
+            if let base = raw.baseAddress {
+                tex.replace(
+                    region: MTLRegionMake2D(0, 0, w, h),
+                    mipmapLevel: 0,
+                    withBytes: base,
+                    bytesPerRow: bytesPerRow
+                )
+                uploaded = true
+            }
+        }
+        return uploaded ? tex : nil
+    }
+
+    /// Encode une passe de rendu (encre en tuiles ou plein écran, puis koïs) pour l'état courant.
     func encode(
         pass: MTLRenderPassDescriptor,
         commandBuffer: MTLCommandBuffer,
@@ -437,70 +652,72 @@ final class PHRenderer {
             let w = waves[i]
             blobBytes[i] = SIMD4<Float>(Float(b.p.x), Float(b.p.y), Float(b.r), w.w3)
             wobBytes[i] = w.wob
+            // PHBlob.seed est tiré dans [0, 1[ (comme dans design.html) ; le shader multiplie par 50.
+            seedBytes[i] = Float(b.seed)
         }
 
         var params = PHParams(
             view: SIMD4<Float>(Float(sim.time), Float(pixelsPerPoint), Float(count), Float(sim.geometry.u)),
             col: sim.geometry.columnParams,
             lip: sim.geometry.lipParams,
-            amt: SIMD4<Float>(Float(sim.colAmt), Float(sim.sheen), Float(sim.geometry.shadowSign), Float(sim.colAmt))
+            amt: SIMD4<Float>(Float(sim.colAmt), Float(sim.sheen), Float(sim.geometry.shadowSign), Float(sim.colAmt)),
+            look: SIMD4<Float>(2, 0, 0, 0)
         )
 
+        let renderScreenSize: CGSize
+        if let tex = pass.colorAttachments[0].texture, pixelsPerPoint > 0 {
+            renderScreenSize = CGSize(
+                width: CGFloat(tex.width) / pixelsPerPoint,
+                height: CGFloat(tex.height) / pixelsPerPoint
+            )
+        } else {
+            renderScreenSize = sim.geometry.screenSize
+        }
+        var screenPt = SIMD2<Float>(Float(renderScreenSize.width), Float(renderScreenSize.height))
+
         let drawTiled = overrideTiles ?? self.useTiles
-        if drawTiled {
-            let renderScreenSize: CGSize
-            if let tex = pass.colorAttachments[0].texture, pixelsPerPoint > 0 {
-                renderScreenSize = CGSize(
-                    width: CGFloat(tex.width) / pixelsPerPoint,
-                    height: CGFloat(tex.height) / pixelsPerPoint
-                )
-            } else {
-                renderScreenSize = sim.geometry.screenSize
-            }
-            if let prepared = tiles.prepare(
-                sim: sim,
-                blobCount: count,
-                screenSize: renderScreenSize,
-                commandBuffer: commandBuffer
-            ) {
-                if prepared.nonEmptyCount > 0 {
-                    var screenPt = prepared.screenPt
-                    encoder.setRenderPipelineState(tilePipeline)
-                    encoder.setVertexBuffer(prepared.slot.rects, offset: 0, index: 3)
-                    encoder.setVertexBytes(&screenPt, length: MemoryLayout<SIMD2<Float>>.stride, index: 4)
-                    encoder.setFragmentBytes(&params, length: MemoryLayout<PHParams>.stride, index: 0)
-                    var hasBlobs = false
-                    blobBytes.withUnsafeBytes { raw in
-                        if let base = raw.baseAddress, raw.count > 0 {
-                            encoder.setFragmentBytes(base, length: raw.count, index: 1)
-                            hasBlobs = true
-                        }
-                    }
-                    var hasWob = false
-                    wobBytes.withUnsafeBytes { raw in
-                        if let base = raw.baseAddress, raw.count > 0 {
-                            encoder.setFragmentBytes(base, length: raw.count, index: 2)
-                            hasWob = true
-                        }
-                    }
+        var encodedOil = false
+        if drawTiled,
+           let prepared = tiles.prepare(
+               sim: sim,
+               blobCount: count,
+               screenSize: renderScreenSize,
+               commandBuffer: commandBuffer
+           ) {
+            screenPt = prepared.screenPt
+            if prepared.nonEmptyCount > 0 {
+                encoder.setRenderPipelineState(tilePipeline)
+                encoder.setVertexBuffer(prepared.slot.rects, offset: 0, index: 3)
+                encoder.setVertexBytes(&screenPt, length: MemoryLayout<SIMD2<Float>>.stride, index: 4)
+                encoder.setFragmentBytes(&params, length: MemoryLayout<PHParams>.stride, index: 0)
+                if bindOilFragmentArrays(encoder: encoder) {
                     encoder.setFragmentBuffer(prepared.slot.ranges, offset: 0, index: 5)
                     encoder.setFragmentBuffer(prepared.slot.indices, offset: 0, index: 6)
-                    if hasBlobs && hasWob {
-                        encoder.drawPrimitives(
-                            type: .triangleStrip,
-                            vertexStart: 0,
-                            vertexCount: 4,
-                            instanceCount: prepared.nonEmptyCount
-                        )
-                    }
+                    encoder.drawPrimitives(
+                        type: .triangleStrip,
+                        vertexStart: 0,
+                        vertexCount: 4,
+                        instanceCount: prepared.nonEmptyCount
+                    )
                 }
-                encoder.endEncoding()
-                return
+            }
+            encodedOil = true
+        }
+
+        if !encodedOil {
+            encoder.setRenderPipelineState(fullPipeline)
+            encoder.setFragmentBytes(&params, length: MemoryLayout<PHParams>.stride, index: 0)
+            if bindOilFragmentArrays(encoder: encoder) {
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             }
         }
 
-        encoder.setRenderPipelineState(fullPipeline)
-        encoder.setFragmentBytes(&params, length: MemoryLayout<PHParams>.stride, index: 0)
+        // Koïs dessinés dans la même passe après l'huile (ombre puis corps pour chaque poisson).
+        encodeKois(encoder: encoder, sim: sim, screenPt: &screenPt)
+        encoder.endEncoding()
+    }
+
+    private func bindOilFragmentArrays(encoder: MTLRenderCommandEncoder) -> Bool {
         var hasBlobs = false
         blobBytes.withUnsafeBytes { raw in
             if let base = raw.baseAddress, raw.count > 0 {
@@ -515,10 +732,157 @@ final class PHRenderer {
                 hasWob = true
             }
         }
-        if hasBlobs && hasWob {
-            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        var hasSeed = false
+        seedBytes.withUnsafeBytes { raw in
+            if let base = raw.baseAddress, raw.count > 0 {
+                encoder.setFragmentBytes(base, length: raw.count, index: 7)
+                hasSeed = true
+            }
         }
-        encoder.endEncoding()
+        return hasBlobs && hasWob && hasSeed
+    }
+
+    private func encodeKois(
+        encoder: MTLRenderCommandEncoder,
+        sim: PHSimulation,
+        screenPt: inout SIMD2<Float>
+    ) {
+        guard !koiTextures.isEmpty, !sim.fish.isEmpty else { return }
+        guard sim.fish.contains(where: { $0.grow >= 0.02 && koiTextures[$0.provider] != nil }) else { return }
+
+        encoder.setRenderPipelineState(koiPipeline)
+        encoder.setVertexBytes(&screenPt, length: MemoryLayout<SIMD2<Float>>.stride, index: 4)
+
+        let Lk = Float(2.6 * sim.geometry.layout.ringD)
+
+        for f in sim.fish {
+            let g = Float(f.grow)
+            guard g >= 0.02, let set = koiTextures[f.provider] else { continue }
+
+            let k = 0.45 + 0.55 * g
+            let theta = Float(f.a) + Float.pi * 0.5
+            let cosT = cos(theta)
+            let sinT = sin(theta)
+            let fx = Float(f.p.x)
+            let fy = Float(f.p.y)
+
+            // 1. Ombre douce sous le poisson (décalage vers le bas à droite, lumière du haut à gauche).
+            let shadowCx = fx + k * 0.04 * Lk
+            let shadowCy = fy + k * 0.07 * Lk
+            let hx = k * 0.21 * Lk
+            let hy = k * 0.5 * Lk
+            let ux = SIMD2<Float>(cosT, sinT)
+            let uy = SIMD2<Float>(-sinT, cosT)
+            let center = SIMD2<Float>(shadowCx, shadowCy)
+
+            koiShadowVerts[0] = PHKoiVert(pos: center - hx * ux - hy * uy, uv: SIMD2<Float>(-1, -1))
+            koiShadowVerts[1] = PHKoiVert(pos: center + hx * ux - hy * uy, uv: SIMD2<Float>(1, -1))
+            koiShadowVerts[2] = PHKoiVert(pos: center - hx * ux + hy * uy, uv: SIMD2<Float>(-1, 1))
+            koiShadowVerts[3] = PHKoiVert(pos: center + hx * ux + hy * uy, uv: SIMD2<Float>(1, 1))
+
+            var shadowLook = SIMD2<Float>(g, 1.0)
+            encoder.setFragmentTexture(set.centre, index: 0)
+            encoder.setFragmentBytes(&shadowLook, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+            koiShadowVerts.withUnsafeBytes { raw in
+                if let base = raw.baseAddress, raw.count > 0 {
+                    encoder.setVertexBytes(base, length: raw.count, index: 0)
+                    encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+                }
+            }
+
+            // 2. Corps ondulé : pose centre puis pose de virage (gauche ou droite) par-dessus.
+            let speed = Float(f.speed)
+            let phase = Float(f.phase)
+            let bend = Float(f.bend)
+            let amp = 0.045 + 0.07 * min(speed, 320.0) / 320.0 + (f.scared > 0 ? 0.03 : 0.0)
+
+            let centreAspect = Float(set.centre.width) / Float(max(set.centre.height, 1))
+            fillKoiBodyVertices(
+                fx: fx,
+                fy: fy,
+                k: k,
+                cosT: cosT,
+                sinT: sinT,
+                Lk: Lk,
+                width: Lk * centreAspect,
+                amp: amp,
+                phase: phase,
+                bend: bend
+            )
+
+            var centreLook = SIMD2<Float>(g, 0.0)
+            encoder.setFragmentTexture(set.centre, index: 0)
+            encoder.setFragmentBytes(&centreLook, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+            drawKoiBodyStrip(encoder: encoder)
+
+            let b = min(max(2.2 * bend, -1.0), 1.0)
+            if abs(b) > 0.02 {
+                let sideTex = b < 0 ? set.gauche : set.droite
+                let sideAspect = Float(sideTex.width) / Float(max(sideTex.height, 1))
+                if abs(sideAspect - centreAspect) > 1e-4 {
+                    fillKoiBodyVertices(
+                        fx: fx,
+                        fy: fy,
+                        k: k,
+                        cosT: cosT,
+                        sinT: sinT,
+                        Lk: Lk,
+                        width: Lk * sideAspect,
+                        amp: amp,
+                        phase: phase,
+                        bend: bend
+                    )
+                }
+                var sideLook = SIMD2<Float>(g * abs(b), 0.0)
+                encoder.setFragmentTexture(sideTex, index: 0)
+                encoder.setFragmentBytes(&sideLook, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+                drawKoiBodyStrip(encoder: encoder)
+            }
+        }
+    }
+
+    private func fillKoiBodyVertices(
+        fx: Float,
+        fy: Float,
+        k: Float,
+        cosT: Float,
+        sinT: Float,
+        Lk: Float,
+        width: Float,
+        amp: Float,
+        phase: Float,
+        bend: Float
+    ) {
+        let halfW = width * 0.5
+        let invN = 1.0 / Float(Self.koiSections)
+        for j in 0...Self.koiSections {
+            let s = Float(j) * invN
+            let s2 = s * s
+            let lateral = amp * s2 * sin(1.25 * phase - 4.6 * s) - 0.55 * bend * s2
+            let y = -0.32 * Lk + s * Lk
+            let o = 0.55 * Lk * lateral
+            let lx = o - halfW
+            let rx = o + halfW
+            let lp = SIMD2<Float>(
+                fx + k * (lx * cosT - y * sinT),
+                fy + k * (lx * sinT + y * cosT)
+            )
+            let rp = SIMD2<Float>(
+                fx + k * (rx * cosT - y * sinT),
+                fy + k * (rx * sinT + y * cosT)
+            )
+            koiBodyVerts[j * 2] = PHKoiVert(pos: lp, uv: SIMD2<Float>(0, s))
+            koiBodyVerts[j * 2 + 1] = PHKoiVert(pos: rp, uv: SIMD2<Float>(1, s))
+        }
+    }
+
+    private func drawKoiBodyStrip(encoder: MTLRenderCommandEncoder) {
+        koiBodyVerts.withUnsafeBytes { raw in
+            if let base = raw.baseAddress, raw.count > 0 {
+                encoder.setVertexBytes(base, length: raw.count, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: koiBodyVerts.count)
+            }
+        }
     }
 
     /// Contrôle d'identité tuiles / plein écran sur les états 2 et 4 de --pause-snapshot (écart <= 1/255 par canal).
@@ -658,6 +1022,12 @@ final class PHRenderer {
             try? FileHandle.standardError.write(contentsOf: data)
         }
     }
+
+    private static func writeKoiMissingError(_ provider: ProviderID) {
+        if let data = "pause-huile : koï absent \(provider.rawValue)\n".data(using: .utf8) {
+            try? FileHandle.standardError.write(contentsOf: data)
+        }
+    }
 }
 
 // MARK: - États figés hors écran (--pause-snapshot <dossier>)
@@ -719,6 +1089,8 @@ enum PHSnapshot {
         }
 
         let providers = sampleServices.map(\.id)
+        renderer.loadKoiTextures(for: providers, commandQueue: queue)
+        defer { renderer.releaseKoiTextures() }
         let sessions = makeSampleSessions()
         let labelItems = sampleServices.map { PHLabelItem(id: $0.id, label: $0.label, available: $0.available) }
 
@@ -761,6 +1133,7 @@ enum PHSnapshot {
                 oilImage: oilImage,
                 labelsImage: labelsImage,
                 parts: parts,
+                hasKoi: { renderer.hasKoi(for: $0) },
                 anchorImage: anchorImage,
                 showHalo: showHalo
             ) else {
@@ -969,6 +1342,7 @@ enum PHSnapshot {
         oilImage: CGImage,
         labelsImage: CGImage?,
         parts: [ProviderID: PHFishParts],
+        hasKoi: (ProviderID) -> Bool,
         anchorImage: (image: CGImage, size: CGSize)?,
         showHalo: Bool
     ) -> CGImage? {
@@ -1009,10 +1383,10 @@ enum PHSnapshot {
             ctx.restoreGState()
         }
 
-        // 4. Poissons et gommettes.
+        // 4. Gommettes (les koïs sont déjà rendus dans la même passe Metal que l'huile).
         for f in sim.fish {
             if let p = parts[f.provider] {
-                PHFishPainter.draw(f, parts: p, in: ctx)
+                PHFishPainter.draw(f, parts: p, hasKoi: hasKoi(f.provider), in: ctx)
             }
         }
 

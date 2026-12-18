@@ -450,7 +450,10 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
 
         super.init()
 
-        // Pré-rendu des sprites de chaque poisson une fois pour toute la pause.
+        // Chargement des textures mipmappées des koïs une fois pour toute la pause.
+        renderer.loadKoiTextures(for: providers, commandQueue: queue)
+
+        // Pré-rendu des gommettes de chaque service une fois pour toute la pause.
         for id in providers {
             let st = store.state(id)
             let pct = store.ringPercent(id)
@@ -464,7 +467,7 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
                 available: st.usage != nil,
                 layout: layout
             ) {
-                let fishLayer = PHFishLayer(parts: parts)
+                let fishLayer = PHFishLayer(parts: parts, hasKoi: renderer.hasKoi(for: id))
                 fishLayers[id] = fishLayer
                 fishContainer.addSublayer(fishLayer.layer)
             }
@@ -589,6 +592,7 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
         anchorWindow.close()
 
         fishLayers.removeAll()
+        renderer.releaseKoiTextures()
         onFinished()
     }
 

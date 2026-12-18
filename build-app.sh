@@ -20,6 +20,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # Grille de prix livrée avec l'app (remplacée par la liste publiée si celle-ci est plus récente).
 cp Resources/prices.json "$APP/Contents/Resources/prices.json"
 cp Resources/herdr.png "$APP/Contents/Resources/herdr.png"
+cp -R Resources/pause-huile "$APP/Contents/Resources/pause-huile"
 cp build/AIQuotaEdge "$APP/Contents/MacOS/AIQuotaEdge"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
