@@ -94,6 +94,16 @@ struct Usage: Equatable {
     var long: QuotaWindow?
     var plan: String?
     var measuredAt: Date?
+
+    /// Range deux fenêtres par durée : une fenêtre d'au moins 7 jours est la longue, même seule
+    /// (Codex Pro n'a que la fenêtre hebdomadaire, renvoyée en « primary »).
+    static func arranged(_ a: QuotaWindow?, minutesA: Int?, _ b: QuotaWindow?, minutesB: Int?)
+        -> (short: QuotaWindow?, long: QuotaWindow?) {
+        let week = 7 * 1440
+        if b == nil, let a, let m = minutesA, m >= week { return (nil, a) }
+        if a == nil, let b, let m = minutesB, m < week { return (b, nil) }
+        return (a, b)
+    }
 }
 
 enum ProviderState: Equatable {

@@ -42,14 +42,20 @@ enum CodexProvider {
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let payload = obj["payload"] as? [String: Any],
                   let rl = payload["rate_limits"] as? [String: Any] else { continue }
-            let short = window(rl["primary"], fallbackLabel: "5 h")
-            let long = window(rl["secondary"], fallbackLabel: "7 j")
+            // Seules les limites de Codex lui-même (pas celles d'un autre produit du compte).
+            if let lid = rl["limit_id"] as? String, lid != "codex" { continue }
+            let (short, long) = Usage.arranged(window(rl["primary"], fallbackLabel: "5 h"), minutesA: minutes(rl["primary"]),
+                                               window(rl["secondary"], fallbackLabel: "7 j"), minutesB: minutes(rl["secondary"]))
             if short == nil && long == nil { continue }
             let plan = (rl["plan_type"] as? String).map { $0.prefix(1).uppercased() + $0.dropFirst() }
             let measured = (obj["timestamp"] as? String).flatMap(parseISO)
             return Usage(short: short, long: long, plan: plan, measuredAt: measured)
         }
         return nil
+    }
+
+    private static func minutes(_ any: Any?) -> Int? {
+        ((any as? [String: Any])?["window_minutes"] as? NSNumber)?.intValue
     }
 
     private static func window(_ any: Any?, fallbackLabel: String) -> QuotaWindow? {

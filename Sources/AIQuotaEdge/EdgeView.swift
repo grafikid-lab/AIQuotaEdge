@@ -366,9 +366,21 @@ struct DetailBubble: View {
         }
     }
 
+    /// Période du coût : la semaine du forfait quand sa fenêtre hebdomadaire est connue,
+    /// sinon les 7 derniers jours (même règle que UsageStore.weekStart).
+    private var period: String {
+        if let w = state.usage?.long, w.resetsAt != nil, !w.isExpired { return "cette semaine" }
+        return "sur 7 jours"
+    }
+
+    /// Paiement à l'usage : le coût affiché est facturé, ce n'est plus un équivalent.
+    private var billed: Bool {
+        guard case .noLimits = state else { return false }
+        return id == .claude || id == .codex
+    }
+
     /// Chiffre principal d'un service sans pourcentage : coût, sinon tokens.
     @ViewBuilder private var weekFigure: some View {
-        let period = id == .cursor || id == .vibe ? "sur 7 jours" : "cette semaine"
         VStack(alignment: .leading, spacing: 1 * s) {
             if let c = cost, c.dollars > 0 || c.unpriced.isEmpty {
                 Text("≈ \(Fmt.dollars(c.dollars))")
@@ -400,7 +412,7 @@ struct DetailBubble: View {
                 Text("≈ \(Fmt.dollars(c.dollars))")
                     .font(.system(size: 13 * s, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.white)
-                Text((id == .cursor ? "sur 7 jours" : "cette semaine") + (c.unpriced.isEmpty ? "" : ", partiel"))
+                Text(period + (c.unpriced.isEmpty ? "" : ", partiel"))
                     .font(.system(size: 10 * s, weight: .medium))
                     .foregroundStyle(inkSecondary)
             } else {
@@ -423,7 +435,9 @@ struct DetailBubble: View {
                 ? "Estimation à partir des tokens enregistrés localement."
                 : "\(id.name) ne garde pas de compteur de tokens lisible sur ce Mac : pas d'estimation possible."
         }
-        var t = "Équivalent API : tokens depuis le \(Fmt.resetMoment(c.since)), au tarif API public. Le forfait ne facture pas ce montant."
+        var t = billed
+            ? "Coût au tarif API public des tokens depuis le \(Fmt.resetMoment(c.since)) : c'est ce que ta clé API facture."
+            : "Équivalent API : tokens depuis le \(Fmt.resetMoment(c.since)), au tarif API public. Le forfait ne facture pas ce montant."
         if !c.unpriced.isEmpty { t += " Non comptés (tarif inconnu) : \(c.unpriced.sorted().joined(separator: ", "))." }
         return t
     }

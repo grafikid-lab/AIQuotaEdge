@@ -25,11 +25,23 @@ enum CopilotProvider {
     /// Champs lus : `access_type_sku`, `copilot_plan`, `quota_reset_date(_utc)`,
     /// `quota_snapshots.premium_interactions` (`percent_remaining` ou `remaining` / `entitlement`, `unlimited`).
     static func parse(_ data: Data) -> Reading {
+        let text = String(data: data, encoding: .utf8) ?? ""
         guard let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            let text = String(data: data, encoding: .utf8) ?? ""
-            let why = text.contains("401") || text.lowercased().contains("auth")
+            let why = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "gh n'a rien renvoyé : vérifie la connexion avec « gh auth status »."
+                : text.contains("401") || text.lowercased().contains("auth")
                 ? "gh n'est pas connecté à GitHub : lance « gh auth login »."
                 : "Réponse de GitHub illisible."
+            return Reading(state: .unavailable(why), plan: nil)
+        }
+        // Erreur de l'API GitHub, renvoyée en JSON (« Bad credentials », « Not Found »…).
+        if let message = o["message"] as? String, o["copilot_plan"] == nil, o["quota_snapshots"] == nil {
+            let m = message.lowercased()
+            let why = m.contains("credential") || m.contains("auth") || (o["status"] as? String) == "401"
+                ? "gh n'est pas connecté à GitHub (ou sa connexion a expiré) : lance « gh auth login »."
+                : m.contains("not found")
+                ? "Pas d'abonnement Copilot actif sur le compte GitHub connecté à gh."
+                : "GitHub a répondu : \(message.prefix(120))"
             return Reading(state: .unavailable(why), plan: nil)
         }
         let plan = (o["copilot_plan"] as? String).map { $0.prefix(1).uppercased() + $0.dropFirst() }
@@ -42,7 +54,7 @@ enum CopilotProvider {
             return Reading(state: .unavailable(why), plan: sku == "no_access" ? nil : plan)
         }
         if premium["unlimited"] as? Bool == true {
-            return Reading(state: .unavailable("Requêtes premium illimitées sur ce forfait."), plan: plan)
+            return Reading(state: .noLimits("Requêtes premium illimitées sur ce forfait."), plan: plan)
         }
         var used: Double?
         if let pr = number(premium["percent_remaining"]) {

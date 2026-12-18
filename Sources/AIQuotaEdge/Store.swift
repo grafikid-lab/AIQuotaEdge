@@ -202,22 +202,25 @@ final class UsageStore: ObservableObject {
             let (codexLive, codexFail) = wantCodex ? LiveLimits.shared.codex(force: force) : (nil, nil)
             if let u = codexLive {
                 codex = .ok(u)
+            } else if codexFail == .noPlan {
+                // Clé API : d'anciens relevés de forfait ne décrivent pas la facturation actuelle.
+                codex = .noLimits(UsageStore.codexNoPlan)
             } else {
                 do { codex = .ok(try CodexProvider.fetch()) } catch {
-                    codex = codexFail == .noPlan ? .noLimits(UsageStore.payAsYouGo)
-                        : .unavailable((codexFail.map { $0.message("Codex") + " " } ?? "") + error.localizedDescription)
+                    codex = .unavailable((codexFail.map { $0.message("Codex") + " " } ?? "") + error.localizedDescription)
                 }
             }
             let claude: ProviderState
             let (claudeLive, claudeFail) = wantClaude ? LiveLimits.shared.claude(force: force) : (nil, nil)
             if let u = claudeLive {
                 claude = .ok(u)
+            } else if claudeFail == .noPlan {
+                claude = .noLimits(UsageStore.payAsYouGo)
             } else if let u = ClaudeAppHistory.recent() {
                 claude = .ok(u)
             } else {
                 do { claude = .ok(try ClaudeProvider.fetch()) } catch {
-                    claude = claudeFail == .noPlan ? .noLimits(UsageStore.payAsYouGo)
-                        : .unavailable(claudeFail.map { $0.message("Claude Code") } ?? error.localizedDescription)
+                    claude = .unavailable(claudeFail.map { $0.message("Claude Code") } ?? error.localizedDescription)
                 }
             }
             await MainActor.run {
@@ -235,6 +238,7 @@ final class UsageStore: ObservableObject {
             do {
                 let groups = try await AntigravityProvider.fetchGroups()
                 self.antigravityGroups = groups
+                if groups.isEmpty { self.states[.antigravity] = .unavailable("agy ne renvoie aucun quota pour ce compte.") }
                 self.rebuildAntigravity()
             } catch {
                 self.antigravityGroups = []
@@ -244,6 +248,7 @@ final class UsageStore: ObservableObject {
     }
 
     nonisolated static let payAsYouGo = "Paiement à l'usage (clé API) : pas de limite de forfait. Le coût de la semaine est ce que tu paies."
+    nonisolated static let codexNoPlan = "Pas de limite de forfait : Codex est connecté par clé API (paiement à l'usage), ou à aucun compte ChatGPT."
 
     /// Copilot (réseau, via gh), Cursor et Vibe : au plus une lecture toutes les 5 min, sauf « Actualiser ».
     private func refreshExtras(force: Bool) {
@@ -274,11 +279,10 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    /// Forfait à afficher : lu sur la machine, sinon celui des réglages.
+    /// Forfait à afficher : seulement s'il est lu sur la machine (jamais un forfait supposé).
     func plan(_ id: ProviderID) -> String {
         if id != .antigravity, let p = state(id).usage?.plan { return p }
-        if let p = detectedPlans[id] { return p }
-        return prefs.plans[id] ?? id.defaultPlan
+        return detectedPlans[id] ?? ""
     }
 
     /// Début de la fenêtre hebdomadaire : remise à zéro moins 7 jours, sinon les 7 derniers jours.
@@ -315,10 +319,12 @@ final class UsageStore: ObservableObject {
         states[.antigravity] = .ok(AntigravityProvider.usage(from: antigravityGroups, selected: prefs.antigravityModel))
     }
 
-    /// Pourcentage affiché dans l'anneau selon le réglage.
+    /// Pourcentage affiché dans l'anneau selon le réglage. Une fenêtre épuisée l'emporte toujours :
+    /// semaine à 100 % et 5 h à 20 %, le service est bloqué, l'anneau montre 100 %.
     func ringPercent(_ id: ProviderID) -> Double? {
         guard let u = state(id).usage else { return nil }
         let s = u.short?.effectivePercent, l = u.long?.effectivePercent
+        if let m = [s, l].compactMap({ $0 }).max(), m >= 100 { return m }
         switch prefs.ringMetric {
         case .short: return s ?? l
         case .long: return l ?? s

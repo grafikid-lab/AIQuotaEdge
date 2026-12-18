@@ -51,9 +51,9 @@ Chaque service se masque dans les réglages.
 | Antigravity | `agy usage --json` (CLI antigravity-cli) | 5 h, 7 j par groupe de modèles |
 | Copilot | `gh api /copilot_internal/user` (compte connecté à `gh`), au plus toutes les 5 min | requêtes premium du mois |
 | Cursor | forfait : clé `cursorAuth/stripeMembershipType` de `state.vscdb` (lecture seule) | aucune : limites non enregistrées sur le Mac |
-| Vibe | forfait : champ `plan_name` de `~/.vibe/whoami_cache.json` ; tokens : `token_usage` des `meta.json` de `~/.vibe/logs/session/unified` | aucune : budget connu du seul serveur Mistral |
+| Vibe | forfait : champs `plan_name` et `plan_type` de `~/.vibe/whoami_cache.json` ; tokens : réponses du modèle dans les journaux de `~/.vibe/logs/session/unified` | aucune : budget connu du seul serveur Mistral ; clé API : limites de débit seulement |
 
-Aucun jeton n'est lu par l'app : `claude` et `codex` utilisent leur propre connexion, et un échec espace les tentatives (jusqu'à 30 min). Une fenêtre dont l'heure de remise à zéro est passée s'affiche à 0 % avec « remis à zéro ».
+Aucun jeton n'est lu par l'app : `claude` et `codex` utilisent leur propre connexion, et un échec espace les tentatives (jusqu'à 30 min). Une fenêtre dont l'heure de remise à zéro est passée s'affiche à 0 % avec « remis à zéro ». Une fenêtre épuisée l'emporte sur le réglage de l'anneau : semaine à 100 % et 5 h à 20 %, l'anneau montre 100 %. Le forfait n'est affiché que s'il est lu sur la machine. Connectés par clé API, Claude Code et Codex passent directement en « paiement à l'usage », sans reprendre d'anciens relevés de forfait.
 
 ## Coût de la semaine (équivalent API)
 Estimation des tokens consommés depuis le début de la fenêtre hebdomadaire (remise à zéro moins 7 jours), au tarif API public. Le forfait ne facture pas ce montant ; il indique ce que la même consommation coûterait à l'API.
@@ -62,7 +62,7 @@ Estimation des tokens consommés depuis le début de la fenêtre hebdomadaire (r
 - Cursor : réponses de `~/.cursor/projects/*/agent-transcripts` qui notent leurs tokens et leur date, regroupées par identifiant, sur les 7 derniers jours. Les modèles maison de Cursor (Composer) n'ont pas de tarif public : non comptés, « partiel ».
 - Antigravity : générations des bases `~/.gemini/antigravity-cli/conversations/*.db` (CLI `agy`) et `~/.gemini/antigravity/conversations/*.db` (éditeur), ouvertes en lecture seule. Le format est interne à Google et non documenté ; les champs lus (entrée, sortie réflexion comprise, lecture cache, modèle, date) ont été recoupés avec `agy -p --output-format json`. Si la plupart des générations deviennent illisibles, la bulle affiche « tarif inconnu » plutôt qu'un chiffre faux. Tarifs : ai.google.dev/gemini-api/docs/pricing (Gemini 4 Neon 3/15 $, cache 0,15 $ ; Carbon 4/20 $, cache 0,20 $ ; Hydrogen 1,50/7,50 $, cache 0,075 $).
 - Copilot : aucun compteur de tokens lisible en local, pas d'estimation.
-- Vibe : tokens seulement (sessions actives sur les 7 derniers jours) ; le modèle choisi dans Vibe varie et n'a pas toujours de tarif public, pas de coût.
+- Vibe : tokens seulement, sur les 7 derniers jours (sessions archivées et sous-agents compris) ; total de chaque session commencée dans la période ; pour une session plus ancienne, Vibe ne datant pas chaque réponse, les segments de journal écrits dans la période. Le modèle choisi dans Vibe varie et n'a pas toujours de tarif public : pas de coût.
 
 Les tarifs sont dans [`Resources/prices.json`](Resources/prices.json) (dollars par million de tokens, plus des alias de noms de modèles). L'app livre sa copie et, si « Garder les prix à jour » est actif, télécharge une fois par jour la version publiée ici pour chiffrer les nouveaux modèles sans attendre une version de l'app. Une liste invalide est ignorée. Pour ajouter un modèle : modifier ce fichier, changer `updated`, pousser.
 

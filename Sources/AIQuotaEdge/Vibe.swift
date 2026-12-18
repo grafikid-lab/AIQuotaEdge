@@ -26,15 +26,17 @@ enum Vibe {
 
     // MARK: Forfait et usage
 
-    /// Nom du forfait (« Free », « Pro »), lu dans le cache que Vibe garde de son compte.
-    /// Seul le champ `plan_name` est lu.
-    static func plan() -> String? {
+    /// Forfait lu dans le cache que Vibe garde de son compte : nom (« Free », « Pro ») et type
+    /// (`chat` pour un forfait, `api` pour une clé API). Seuls `plan_name` et `plan_type` sont lus.
+    static func plan() -> (name: String?, api: Bool) {
         guard let data = try? Data(contentsOf: root.appendingPathComponent("whoami_cache.json")),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return (nil, false) }
         let newest = obj.values.compactMap { $0 as? [String: Any] }
             .max { ($0["stored_at_timestamp"] as? Double ?? 0) < ($1["stored_at_timestamp"] as? Double ?? 0) }
-        guard let p = (newest?["payload"] as? [String: Any])?["plan_name"] as? String, !p.isEmpty else { return nil }
-        return p.prefix(1).uppercased() + p.dropFirst().lowercased()
+        let payload = newest?["payload"] as? [String: Any]
+        let api = (payload?["plan_type"] as? String)?.lowercased() == "api"
+        guard let p = payload?["plan_name"] as? String, !p.isEmpty else { return (api ? "API" : nil, api) }
+        return (p.prefix(1).uppercased() + p.dropFirst().lowercased(), api)
     }
 
     struct Reading: Sendable {
@@ -47,10 +49,46 @@ enum Vibe {
         guard FileManager.default.fileExists(atPath: root.path) else {
             return Reading(state: .unavailable("Vibe n'est pas installé ou n'a jamais été ouvert sur ce Mac."), plan: nil, tokens: nil)
         }
-        let list = sessions(within: Date().timeIntervalSince(since))
-        let total = list.filter { $0.lastActivity >= since }.reduce(0) { $0 + $1.tokens }
-        return Reading(state: .noLimits("Budget du forfait non lisible sur ce Mac : seule l'app Vibe le connaît, par ta connexion Mistral."),
-                       plan: plan(), tokens: TokenCount(tokens: total, since: since))
+        let p = plan()
+        let why = p.api
+            ? "Paiement à l'usage (clé API Mistral) : pas de budget de forfait, limites de débit de l'API seulement."
+            : "Budget du forfait non lisible sur ce Mac : seule l'app Vibe le connaît, par ta connexion Mistral."
+        return Reading(state: .noLimits(why), plan: p.name, tokens: TokenCount(tokens: tokens(since: since), since: since))
+    }
+
+    /// Tokens des réponses du modèle depuis `since`, toutes sessions comprises (archivées et
+    /// sous-agents aussi). Session commencée dans la période : le total de son `meta.json`
+    /// (ses journaux compactés n'ont plus toutes les réponses). Session plus ancienne : Vibe ne
+    /// date pas chaque réponse, un segment de journal compte s'il a été écrit depuis `since`.
+    static func tokens(since: Date) -> Int {
+        let fm = FileManager.default
+        guard let dirs = try? fm.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil) else { return 0 }
+        var total = 0
+        for dir in dirs where !dir.lastPathComponent.hasPrefix(".") {
+            if let data = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
+               let m = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let start = (m["start_time"] as? String).flatMap(parseISO), start >= since,
+               let n = ((m["token_usage"] as? [String: Any])?["total_tokens"] as? NSNumber)?.intValue {
+                total += n
+                continue
+            }
+            let j = dir.appendingPathComponent("journal")
+            for f in (try? fm.contentsOfDirectory(at: j, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+            where f.pathExtension == "jsonl" {
+                guard let mod = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                      mod >= since, let data = try? Data(contentsOf: f) else { continue }
+                for line in data.split(separator: 0x0A)
+                where line.range(of: Data("\"completion_succeeded\"".utf8)) != nil && line.range(of: Data("\"action_result\"".utf8)) != nil {
+                    guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                          (o["type"] as? String) == "action_result",
+                          let r = (o["payload"] as? [String: Any])?["result"] as? [String: Any],
+                          let usage = (r["result"] as? [String: Any])?["usage"] as? [String: Any],
+                          let n = (usage["total_tokens"] as? NSNumber)?.intValue else { continue }
+                    total += n
+                }
+            }
+        }
+        return total
     }
 
     // MARK: Sessions
