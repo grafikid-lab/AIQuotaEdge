@@ -179,6 +179,12 @@ struct PHBlob {
     var reformStartR: CGFloat
     var reformDelay: Double
     var reformArcSign: CGFloat
+    /// Axe principal de la forme organique en radians (phase C3).
+    var psi: CGFloat
+    /// Allongement de l'ellipse d'aire constante (phase C3).
+    var el: CGFloat
+    /// Courbure en haricot (phase C3).
+    var curve: CGFloat
 }
 
 struct PHFish {
@@ -197,6 +203,10 @@ struct PHFish {
     var home: CGPoint
     /// Courbure latérale du corps dans les virages (phase C2, bornée à [-0.5, 0.5]).
     var bend: CGFloat = 0
+    /// But courant du koï libre sur tout l'écran (phase C3).
+    var goal: CGPoint = .zero
+    /// Instant de renouvellement du but (phase C3).
+    var goalTime: Double = 0
 
     /// Vrai quand le poisson nage vers la gauche (miroir horizontal).
     var facingLeft: Bool { cos(a) < 0 }
@@ -233,6 +243,8 @@ final class PHSimulation {
     private(set) var blobBase: CGFloat = 80
 
     private var rng: PHRandom
+    /// Générateur dédié aux buts des koïs pour ne pas décaler les tirages des gouttes (phase C3).
+    private var fishRng: PHRandom
     private var nextId: UInt32 = 1
     private var grabbedId: UInt32?
     private var grabOffset: CGVector = .zero
@@ -243,6 +255,7 @@ final class PHSimulation {
         self.providers = providers
         self.isStill = still
         self.rng = PHRandom(seed: seed)
+        self.fishRng = PHRandom(seed: seed ^ 0x5DEE_CE66_D1CE_4E5B)
 
         // Positionne les poissons au repos (croissance 0) avant le départ de la liquéfaction.
         self.fish = providers.enumerated().map { idx, id in
@@ -260,7 +273,9 @@ final class PHSimulation {
                 nextBlink: 5,
                 blinkRemaining: 0,
                 home: home,
-                bend: 0
+                bend: 0,
+                goal: .zero,
+                goalTime: 0
             )
         }
 
@@ -369,7 +384,9 @@ final class PHSimulation {
                 nextBlink: rng.uniform(3.0, 8.0),
                 blinkRemaining: 0,
                 home: home,
-                bend: 0
+                bend: 0,
+                goal: .zero,
+                goalTime: 0
             )
         }
 
@@ -460,6 +477,7 @@ final class PHSimulation {
         }
 
         stepBlobs(dt: dt, mouse: mouse, mouseVelocity: mouseVelocity, buttonDown: buttonDown)
+        stepShapes(dt: dt)
         stepFish(dt: dt, mouse: mouse, mouseVelocity: mouseVelocity)
 
         if phase == .reforming && phaseTime >= 1.82 - 1e-9 {
@@ -482,7 +500,7 @@ final class PHSimulation {
         var bestDist: CGFloat = 10
         for b in blobs {
             if b.fixed || b.delay > 0 { continue }
-            let d = hypot(point.x - b.p.x, point.y - b.p.y) - b.r
+            let d = Self.shapeDistance(b, point)
             if d < bestDist {
                 bestDist = d
                 bestId = b.id
@@ -599,18 +617,44 @@ final class PHSimulation {
         }
         let k = 40 * u
         for b in blobs {
-            let lim = d + b.r + k
+            let lim = d + Self.shapeExtent(b) + k
             if lim <= 0 { continue }
             let dx = p.x - b.p.x
             if abs(dx) >= lim { continue }
             let dy = p.y - b.p.y
             if abs(dy) >= lim { continue }
-            let dist = hypot(dx, dy) - b.r
+            let dist = Self.shapeDistance(b, p)
             if dist - d < k {
                 d = Self.smin(d, dist, k: k)
             }
         }
         return d
+    }
+
+    /// Portée englobante d'une goutte organique (identique au retour anticipé du shader C3).
+    static func shapeExtent(_ b: PHBlob) -> CGFloat {
+        if b.fixed { return 1.5 * b.r }
+        return 1.5 * b.r * (1 + b.el + abs(b.curve))
+    }
+
+    /// Distance signée à une goutte organique sans ondulation (identique au shader C3).
+    static func shapeDistance(_ b: PHBlob, _ p: CGPoint) -> CGFloat {
+        let qx = p.x - b.p.x
+        let qy = p.y - b.p.y
+        if b.fixed || (b.el <= 0.001 && abs(b.curve) <= 0.001) {
+            return hypot(qx, qy) - b.r
+        }
+        let c = cos(b.psi)
+        let s = sin(b.psi)
+        let lqx = qx * c + qy * s
+        let lqy = -qx * s + qy * c
+        let ra = b.r * (1 + b.el)
+        let rb = b.r / (1 + b.el)
+        let bqx = lqx
+        let bqy = lqy + b.curve * lqx * lqx / ra
+        let k0 = hypot(bqx / ra, bqy / rb)
+        let k1 = hypot(bqx / (ra * ra), bqy / (rb * rb))
+        return k0 * (k0 - 1) / max(k1, 1e-4)
     }
 
     /// Amplitudes (sin 3*theta, cos 2*theta) par goutte pour le shader Metal (F16).
@@ -622,6 +666,21 @@ final class PHSimulation {
             let w = Float(min(max(base + b.jig, 0), 0.45) * 0.5)
             let phi = Float(b.phi)
             return (w * sin(6.0 * t + phi), w * cos(4.3 * t + 1.3 * phi))
+        }
+    }
+
+    /// Formes (cos psi, sin psi, allongement, courbure) par goutte pour le tampon 8 du shader C3.
+    func blobShapes() -> [SIMD4<Float>] {
+        blobs.map { b in
+            if b.fixed {
+                return SIMD4<Float>(1, 0, 0, 0)
+            }
+            return SIMD4<Float>(
+                Float(cos(b.psi)),
+                Float(sin(b.psi)),
+                Float(b.el),
+                Float(b.curve)
+            )
         }
     }
 
@@ -1013,6 +1072,49 @@ final class PHSimulation {
         return otherIdx
     }
 
+    // MARK: Forme organique des gouttes (phase C3)
+
+    private func stepShapes(dt: Double) {
+        let reforming = phase == .reforming
+        let t = time
+        let kReform = CGFloat(min(1.0, 4.0 * dt))
+        let kAlign = CGFloat(min(1.0, 2.2 * dt))
+        let kEl = CGFloat(min(1.0, 1.5 * dt))
+        let kCurve = CGFloat(min(1.0, 1.2 * dt))
+
+        for i in blobs.indices {
+            if blobs[i].fixed { continue }
+            if reforming {
+                blobs[i].el += (0 - blobs[i].el) * kReform
+                blobs[i].curve += (0 - blobs[i].curve) * kReform
+                continue
+            }
+
+            let s = blobs[i].seed
+            let sp = hypot(blobs[i].v.dx, blobs[i].v.dy)
+            let big = min(max((blobs[i].r - 8) / 34, 0), 1)
+
+            var dPsi = CGFloat(0.18 * sin(0.23 * t + 9.0 * s) * dt)
+            if sp > 25 {
+                let rawDa = atan2(blobs[i].v.dy, blobs[i].v.dx) - blobs[i].psi
+                let da = atan2(sin(2 * rawDa), cos(2 * rawDa)) * 0.5
+                dPsi += da * kAlign * min(max(sp / 200, 0), 1)
+            }
+            blobs[i].psi = Self.wrapAngle(blobs[i].psi + dPsi)
+
+            let elT = min(
+                CGFloat(0.62),
+                0.24 + big * (0.24 + 0.1 * CGFloat(sin(0.31 * t + 7.0 * s))) + min(max(sp / 900, 0), 0.15)
+            )
+            let curveSign: CGFloat = s < 0.5 ? -1 : 1
+            let curveT = curveSign * big * (0.34 + 0.12 * CGFloat(sin(0.19 * t + 11.0 * s)))
+                * min(max((blobs[i].el - 0.3) / 0.25, 0), 1)
+
+            blobs[i].el += (elT - blobs[i].el) * kEl
+            blobs[i].curve += (curveT - blobs[i].curve) * kCurve
+        }
+    }
+
     // MARK: Comportement des poissons
 
     private func stepFish(dt: Double, mouse: CGPoint?, mouseVelocity: CGVector) {
@@ -1046,26 +1148,41 @@ final class PHSimulation {
                 let wander = f.a + CGFloat(0.8 * sin(0.6 * time + f.seed) + 0.25 * sin(1.7 * time + 2.0 * f.seed))
                 dx = cos(wander)
                 dy = sin(wander)
-                f.target = CGFloat(32.0 + 10.0 * sin(0.5 * time + f.seed))
 
-                // Rester dans l'huile, marge de 30 pt.
-                let d = sdf(f.p)
-                let margin: CGFloat = 30
-                if d > -margin {
-                    let e: CGFloat = 2
-                    let gx = sdf(CGPoint(x: f.p.x + e, y: f.p.y)) - sdf(CGPoint(x: f.p.x - e, y: f.p.y))
-                    let gy = sdf(CGPoint(x: f.p.x, y: f.p.y + e)) - sdf(CGPoint(x: f.p.x, y: f.p.y - e))
-                    let gLen = hypot(gx, gy)
-                    let gSafe = gLen > 0 ? gLen : 1
-                    let weight = (d > 0 ? 5.0 + 0.1 * d : 2.5) * min(max((d + margin) / margin, 0), 3)
-                    dx -= (gx / gSafe) * weight
-                    dy -= (gy / gSafe) * weight
-                    turn = max(turn, d > 0 ? 9.0 : 6.5)
-                    if d > 0 {
-                        f.target = max(f.target, min(180, 60 + d * 2.0))
-                        accel = max(accel, 6.0)
-                    }
+                // Koïs libres sur tout l'écran : but tiré au hasard et rappel doux loin des bords.
+                let W = geometry.screenSize.width
+                let H = geometry.screenSize.height
+                if time >= f.goalTime || hypot(f.goal.x - f.p.x, f.goal.y - f.p.y) < 80 {
+                    let padX = min(CGFloat(80), W * 0.5)
+                    let padY = min(CGFloat(80), H * 0.5)
+                    let spanX = max(CGFloat(0), W - 2 * padX)
+                    let spanY = max(CGFloat(0), H - 2 * padY)
+                    f.goal = CGPoint(
+                        x: padX + fishRng.uniform(CGFloat(0), spanX),
+                        y: padY + fishRng.uniform(CGFloat(0), spanY)
+                    )
+                    f.goalTime = time + fishRng.uniform(8.0, 14.0)
                 }
+                let gx = f.goal.x - f.p.x
+                let gy = f.goal.y - f.p.y
+                let rawGd = hypot(gx, gy)
+                let gd = rawGd > 0 ? rawGd : 1
+                dx += (gx / gd) * 0.9
+                dy += (gy / gd) * 0.9
+
+                let margin: CGFloat = 70
+                if f.p.x < margin {
+                    dx += 3 * (margin - f.p.x) / margin
+                } else if f.p.x > W - margin {
+                    dx -= 3 * (f.p.x - (W - margin)) / margin
+                }
+                if f.p.y < margin {
+                    dy += 3 * (margin - f.p.y) / margin
+                } else if f.p.y > H - margin {
+                    dy -= 3 * (f.p.y - (H - margin)) / margin
+                }
+
+                f.target = CGFloat(40.0 + 12.0 * sin(0.5 * time + f.seed))
 
                 // Fuite devant la souris (douce sous 190 pt, panique sous 55 pt ou souris rapide sous 110 pt).
                 if let m = mouse {
@@ -1198,7 +1315,10 @@ final class PHSimulation {
             reformStart: p,
             reformStartR: r,
             reformDelay: 0,
-            reformArcSign: 1
+            reformArcSign: 1,
+            psi: CGFloat(31.4 * seed),
+            el: 0,
+            curve: 0
         )
     }
 
@@ -1239,7 +1359,9 @@ final class PHSimulation {
                 nextBlink: 5,
                 blinkRemaining: 0,
                 home: spec.p,
-                bend: 0
+                bend: 0,
+                goal: .zero,
+                goalTime: 0
             )
         }
     }
@@ -1310,7 +1432,7 @@ enum PHCheck {
             ("clic-eclat", checkClicEclat),
             ("frappe", checkFrappe),
             ("lancer", checkLancer),
-            ("poissons-dans-huile", checkPoissonsDansHuile),
+            ("poissons-libres", checkPoissonsLibres),
             ("fuite-panique", checkFuitePanique),
             ("fuite-douce", checkFuiteDouce),
             ("poisson-droit", checkPoissonDroit),
@@ -1319,6 +1441,7 @@ enum PHCheck {
             ("determinisme", checkDeterminisme),
             ("nature-morte", checkNatureMorte),
             ("cout-pas", checkCoutPas),
+            ("flaques-organiques", checkFlaquesOrganiques),
             ("tuiles-identiques", PHRenderer.tilesMatchFullScreen),
         ]
 
@@ -1589,33 +1712,56 @@ enum PHCheck {
         return nil
     }
 
-    // 12. poissons-dans-huile : 30 s d'huile sans souris : chaque poisson à sdf < 0 sur >= 80 % des pas
-    // (adapté en C2 : l'écart élargi à sep ≈ 111 pt fait passer l'intersection simultanée des 5 poissons à 78,8 %,
-    // alors que chaque poisson reste dans l'huile 89 à 97 % des pas).
-    private static func checkPoissonsDansHuile() -> String? {
+    // 12. poissons-libres : fonte 2,8 s puis 30 s sans souris :
+    // 100 % des pas dans geometry.screenFrame, >= 25 % hors de l'huile (sdf > 0),
+    // distance maximale au départ >= 25 % de la largeur de l'écran.
+    private static func checkPoissonsLibres() -> String? {
         let sim = makeSim()
         sim.melt()
+        let startPositions = sim.fish.map(\.home)
         advance(sim, seconds: 2.8)
         let steps = Int((30.0 / dt).rounded())
-        var perFish = Array(repeating: 0, count: sim.fish.count)
-        var maxSdf = Array(repeating: -1e9, count: sim.fish.count)
+        let bounds = sim.geometry.screenFrame
+        let minTravel = 0.25 * sim.geometry.screenSize.width
+        var inBoundsCount = Array(repeating: 0, count: sim.fish.count)
+        var outsideOilCount = Array(repeating: 0, count: sim.fish.count)
+        var maxDist = Array(repeating: CGFloat(0), count: sim.fish.count)
+
         for _ in 0..<steps {
             sim.step(dt: dt, mouse: nil, mouseVelocity: .zero, buttonDown: false)
             for idx in sim.fish.indices {
-                let d = sim.sdf(sim.fish[idx].p)
-                if Double(d) > maxSdf[idx] { maxSdf[idx] = Double(d) }
-                if d < 0 {
-                    perFish[idx] += 1
+                let p = sim.fish[idx].p
+                if bounds.contains(p) {
+                    inBoundsCount[idx] += 1
+                }
+                if sim.sdf(p) > 0 {
+                    outsideOilCount[idx] += 1
+                }
+                let dist = hypot(p.x - startPositions[idx].x, p.y - startPositions[idx].y)
+                if dist > maxDist[idx] {
+                    maxDist[idx] = dist
                 }
             }
         }
-        let minRatio = perFish.map { Double($0) / Double(steps) }.min() ?? 0
-        guard minRatio >= 0.8 else {
-            let detail = zip(sim.fish.indices, perFish).map { idx, c in
-                let f = sim.fish[idx]
-                return "\(f.provider.rawValue):\(String(format: "%.0f", Double(c) * 100 / Double(steps)))%(maxSdf=\(String(format: "%.0f", maxSdf[idx])),pos=(\(Int(f.p.x)),\(Int(f.p.y))))"
-            }.joined(separator: " ")
-            return "minimum dans l'huile \(String(format: "%.1f", minRatio * 100)) % des pas [\(detail)]"
+
+        let summary = sim.fish.indices.map { idx -> String in
+            let f = sim.fish[idx]
+            let inPct = Double(inBoundsCount[idx]) * 100.0 / Double(steps)
+            let outPct = Double(outsideOilCount[idx]) * 100.0 / Double(steps)
+            let distPct = Double(maxDist[idx]) * 100.0 / Double(sim.geometry.screenSize.width)
+            return "\(f.provider.rawValue):ecran=\(String(format: "%.0f", inPct))%,horsHuile=\(String(format: "%.1f", outPct))%,dist=\(String(format: "%.0f", maxDist[idx]))pt(\(String(format: "%.1f", distPct))%)"
+        }.joined(separator: " ")
+
+        if ProcessInfo.processInfo.environment["AIQUOTAEDGE_PAUSE_LOG"] == "1",
+           let data = "pause-huile : poissons-libres \(summary)\n".data(using: .utf8) {
+            try? FileHandle.standardError.write(contentsOf: data)
+        }
+
+        let allInBounds = inBoundsCount.allSatisfy { $0 == steps }
+        let allOutsideOil = outsideOilCount.allSatisfy { Double($0) / Double(steps) >= 0.25 }
+        let allTraveled = maxDist.allSatisfy { $0 >= minTravel }
+        guard allInBounds && allOutsideOil && allTraveled else {
+            return "seuil ecran=100%, horsHuile>=25%, dist>=\(String(format: "%.0f", minTravel))pt [\(summary)]"
         }
         return nil
     }
@@ -1838,6 +1984,106 @@ enum PHCheck {
         let avgMs = Double(t1 - t0) / 1_000_000.0 / Double(iterations)
         guard sim.blobs.count == 64 && sim.fish.count == 5 && avgMs < 0.5 else {
             return "moyenne=\(String(format: "%.3f", avgMs)) ms (gouttes=\(sim.blobs.count), poissons=\(sim.fish.count))"
+        }
+        return nil
+    }
+
+    // 21. flaques-organiques : (a) aire et portée d'un haricot et d'un cercle isolés ;
+    // (b) 20 s d'huile : el moyen >= 0.3 sur r > 30 et au moins une avec |curve| >= 0.15 ;
+    // (c) reformation jusqu'à finished : max(el, |curve|) < 0.05 sur toutes les gouttes.
+    private static func checkFlaquesOrganiques() -> String? {
+        func makeIsolated(r: CGFloat, psi: CGFloat, el: CGFloat, curve: CGFloat) -> PHBlob {
+            PHBlob(
+                id: 1,
+                p: .zero,
+                v: .zero,
+                r: r,
+                tr: r,
+                jig: 0,
+                phi: 0,
+                seed: 0.25,
+                delay: 0,
+                kick: .zero,
+                noMerge: 0,
+                crash: 0,
+                fixed: false,
+                isLipAnchor: false,
+                grabbed: false,
+                home: .zero,
+                reformStart: .zero,
+                reformStartR: r,
+                reformDelay: 0,
+                reformArcSign: 1,
+                psi: psi,
+                el: el,
+                curve: curve
+            )
+        }
+
+        func sampleShape(_ b: PHBlob) -> (area: Int, relErr: Double, maxDist: CGFloat, ext: CGFloat) {
+            let ext = PHSimulation.shapeExtent(b)
+            let bound = Int(ceil(ext)) + 20
+            var count = 0
+            var maxDist: CGFloat = 0
+            for iy in -bound...bound {
+                let y = CGFloat(iy)
+                for ix in -bound...bound {
+                    let x = CGFloat(ix)
+                    if PHSimulation.shapeDistance(b, CGPoint(x: x, y: y)) < 0 {
+                        count += 1
+                        let dist = hypot(x, y)
+                        if dist > maxDist {
+                            maxDist = dist
+                        }
+                    }
+                }
+            }
+            let expected = Double.pi * Double(b.r * b.r)
+            let err = abs(Double(count) - expected) / expected
+            return (count, err, maxDist, ext)
+        }
+
+        // (a) Goutte isolée en haricot puis en cercle.
+        let bean = makeIsolated(r: 60, psi: 0.7, el: 0.6, curve: 0.45)
+        let beanStat = sampleShape(bean)
+        let circle = makeIsolated(r: 60, psi: 0.7, el: 0, curve: 0)
+        let circleStat = sampleShape(circle)
+
+        // (b) 20 s d'huile : formes développées sur les gouttes mobiles de r > 30.
+        let sim = makeSim()
+        sim.melt()
+        advance(sim, seconds: 2.8 + 20.0)
+        let bigBlobs = sim.blobs.filter { !$0.fixed && $0.r > 30 }
+        let avgEl: CGFloat = bigBlobs.isEmpty ? 0 : bigBlobs.map(\.el).reduce(0, +) / CGFloat(bigBlobs.count)
+        let maxAbsCurve: CGFloat = bigBlobs.map { abs($0.curve) }.max() ?? 0
+
+        // (c) Reformation jusqu'à finished : retour vers le disque.
+        sim.reform()
+        var guardSteps = 0
+        while sim.phase != .finished && guardSteps < 90 {
+            sim.step(dt: dt, mouse: nil, mouseVelocity: .zero, buttonDown: false)
+            guardSteps += 1
+        }
+        let maxReformShape: CGFloat = sim.blobs.map { max($0.el, abs($0.curve)) }.max() ?? 0
+
+        let detail = "haricot(aire=\(beanStat.area),err=\(String(format: "%.3f", beanStat.relErr * 100))%,maxR=\(String(format: "%.1f", beanStat.maxDist))/\(String(format: "%.1f", beanStat.ext))) cercle(aire=\(circleStat.area),err=\(String(format: "%.3f", circleStat.relErr * 100))%,maxR=\(String(format: "%.1f", circleStat.maxDist))/\(String(format: "%.1f", circleStat.ext))) huile(n=\(bigBlobs.count),elMoy=\(String(format: "%.3f", avgEl)),maxCurve=\(String(format: "%.3f", maxAbsCurve))) reforme(phase=\(sim.phase),maxShape=\(String(format: "%.4f", maxReformShape)))"
+
+        if ProcessInfo.processInfo.environment["AIQUOTAEDGE_PAUSE_LOG"] == "1",
+           let data = "pause-huile : flaques-organiques \(detail)\n".data(using: .utf8) {
+            try? FileHandle.standardError.write(contentsOf: data)
+        }
+
+        guard beanStat.relErr <= 0.02 && beanStat.maxDist <= beanStat.ext else {
+            return "haricot hors tolérance : \(detail)"
+        }
+        guard circleStat.relErr <= 0.02 && circleStat.maxDist <= circleStat.ext else {
+            return "cercle hors tolérance : \(detail)"
+        }
+        guard !bigBlobs.isEmpty && avgEl >= 0.3 && maxAbsCurve >= 0.15 else {
+            return "huile insuffisamment organique : \(detail)"
+        }
+        guard sim.phase == .finished && maxReformShape < 0.05 else {
+            return "reformation non revenue ronde : \(detail)"
         }
         return nil
     }

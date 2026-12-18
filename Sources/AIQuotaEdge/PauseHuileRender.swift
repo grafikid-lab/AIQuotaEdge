@@ -6,7 +6,7 @@ import Metal
 import SwiftUI
 import simd
 
-// MARK: - Shader Metal (source exacte du plan, Phase C2)
+// MARK: - Shader Metal (source exacte du plan, Phase C3)
 
 enum PHShader {
     static let source: String = """
@@ -43,11 +43,12 @@ static float veins(float2 p) {
   return sqrt(d2) - sqrt(d1);
 }
 // b : x, y, rayon, amplitude sin 3θ ; wob : amplitude cos 2θ (calculées côté CPU)
-// di : distance à cette goutte seule (1e5 si trop loin), pour la goutte la plus proche et la couture
-static float blobTerm(float d, float2 p, float4 b, float wob, float k, thread float &di) {
+// sh : forme (cos ψ, sin ψ, allongement, courbure), (1, 0, 0, 0) pour un cercle
+// di : distance à cette goutte seule (1e5 si trop loin), lq : p dans le repère de la goutte (pour les veines)
+static float blobTerm(float d, float2 p, float4 b, float wob, float4 sh, float k, thread float &di, thread float2 &lq) {
   float2 q = p - b.xy; float l = length(q);
-  di = 1e5;
-  if (l - b.z * 1.5 - k > d) return d;          // trop loin : sans effet sur le résultat
+  di = 1e5; lq = q;
+  if (l - b.z * 1.5 * (1.0 + sh.z + abs(sh.w)) - k > d) return d;   // trop loin : sans effet sur le résultat
   float rr = b.z;
   if (b.w != 0.0 || wob != 0.0) {
     float2 v = q / max(l, 1e-3);
@@ -55,13 +56,21 @@ static float blobTerm(float d, float2 p, float4 b, float wob, float k, thread fl
     float c2 = v.x * v.x - v.y * v.y;
     rr *= 1.0 + s3 * b.w + c2 * wob;
   }
+  lq = float2(dot(q, sh.xy), dot(q, float2(-sh.y, sh.x)));
   di = l - rr;
+  if (sh.z > 0.001 || abs(sh.w) > 0.001) {      // ellipse d'aire constante, courbée en haricot
+    float ra = rr * (1.0 + sh.z), rb = rr / (1.0 + sh.z);
+    float2 bq = float2(lq.x, lq.y + sh.w * lq.x * lq.x / ra);
+    float2 ab = float2(ra, rb);
+    float k0 = length(bq / ab), k1 = length(bq / (ab * ab));
+    di = k0 * (k0 - 1.0) / max(k1, 1e-4);
+  }
   return smin(d, di, k);
 }
 // near : xy position dans le repère de la goutte la plus proche (pt), z sa graine × 50 ; seam : écart entre les deux plus proches
 static float4 shade(float2 p, float d, float3 near, float seam, constant Params &P) {
   float t = P.view.x, ppp = P.view.y, u = P.view.w, sheen = P.amt.y;
-  float depth = 38.0 * u;
+  float depth = 18.0 * u;
   float tt = clamp(-d / depth, 0.0, 1.0);
   float h = sqrt(1.0 - (1.0 - tt) * (1.0 - tt));
   // Normale : pente de h calculée au pixel, gradient de d (lent) pris au quad : pas de blocs de 2 px dans les reflets
@@ -116,15 +125,15 @@ vertex VOut full_vertex(uint vid [[vertex_id]]) {
 }
 fragment float4 full_fragment(VOut in [[stage_in]], constant Params &P [[buffer(0)]],
                               constant float4 *blobs [[buffer(1)]], constant float *wob [[buffer(2)]],
-                              constant float *seed [[buffer(7)]]) {
+                              constant float *seed [[buffer(7)]], constant float4 *shape [[buffer(8)]]) {
   float2 p = in.position.xy / P.view.y;
   float k = 40.0 * P.view.w;
   float d = colField(p, P);
   float best = 1e5, second = 1e5; float3 near = float3(p - P.col.xy, 0.0);
   int n = int(P.view.z);
   for (int i = 0; i < n; i++) {
-    float di; d = blobTerm(d, p, blobs[i], wob[i], k, di);
-    if (di < best) { second = best; best = di; near = float3(p - blobs[i].xy, seed[i] * 50.0); } else if (di < second) second = di;
+    float di; float2 lq; d = blobTerm(d, p, blobs[i], wob[i], shape[i], k, di, lq);
+    if (di < best) { second = best; best = di; near = float3(lq, seed[i] * 50.0); } else if (di < second) second = di;
   }
   return shade(p, d, near, second - best, P);
 }
@@ -140,15 +149,15 @@ vertex VOut tile_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
 fragment float4 tile_fragment(VOut in [[stage_in]], constant Params &P [[buffer(0)]],
                               constant float4 *blobs [[buffer(1)]], constant float *wob [[buffer(2)]],
                               constant uint2 *ranges [[buffer(5)]], constant ushort *index [[buffer(6)]],
-                              constant float *seed [[buffer(7)]]) {
+                              constant float *seed [[buffer(7)]], constant float4 *shape [[buffer(8)]]) {
   float2 p = in.position.xy / P.view.y;
   float k = 40.0 * P.view.w;
   float d = colField(p, P);
   float best = 1e5, second = 1e5; float3 near = float3(p - P.col.xy, 0.0);
   uint2 rg = ranges[in.tile];
   for (uint j = rg.x; j < rg.x + rg.y; j++) {
-    ushort i = index[j]; float di; d = blobTerm(d, p, blobs[i], wob[i], k, di);
-    if (di < best) { second = best; best = di; near = float3(p - blobs[i].xy, seed[i] * 50.0); } else if (di < second) second = di;
+    ushort i = index[j]; float di; float2 lq; d = blobTerm(d, p, blobs[i], wob[i], shape[i], k, di, lq);
+    if (di < best) { second = best; best = di; near = float3(lq, seed[i] * 50.0); } else if (di < second) second = di;
   }
   return shade(p, d, near, second - best, P);
 }
@@ -245,14 +254,14 @@ final class PHTiles {
             markRect(sim.geometry.lipRect.insetBy(dx: -margin, dy: -margin), cols: cols, rows: rows)
         }
 
-        // Passe 1a : activation des tuiles pouvant contenir un pixel visible ou son ombre portée (1.5 r + k + 16u + 1).
-        // Passe 1b : affectation des gouttes aux tuiles actives avec portée élargie (1.5 r + 2k + 16u)
-        // afin de couvrir le chaînage de smin et l'ombre portée sans activer de tuiles vides.
+        // Passe 1a : activation des tuiles pouvant contenir un pixel visible ou son ombre portée (ext(b) + k + 16u + 1).
+        // Passe 1b : affectation des gouttes aux tuiles actives avec portée élargie (ext(b) + 2k + 16u)
+        // afin de couvrir le chaînage de smin, la forme en haricot et l'ombre portée sans activer de tuiles vides.
         let k = 40.0 * u
         let shadowPad = 16.0 * u
         for i in 0..<blobCount {
             let b = sim.blobs[i]
-            let activeReach = 1.5 * b.r + k + shadowPad + 1.0
+            let activeReach = PHSimulation.shapeExtent(b) + k + shadowPad + 1.0
             let activeBounds = computeBounds(
                 minX: b.p.x - activeReach,
                 maxX: b.p.x + activeReach,
@@ -273,7 +282,7 @@ final class PHTiles {
 
         for i in 0..<blobCount {
             let b = sim.blobs[i]
-            let listReach = 1.5 * b.r + 2.0 * k + shadowPad
+            let listReach = PHSimulation.shapeExtent(b) + 2.0 * k + shadowPad
             let bounds = computeBounds(
                 minX: b.p.x - listReach,
                 maxX: b.p.x + listReach,
@@ -476,6 +485,7 @@ final class PHRenderer {
     private var blobBytes = [SIMD4<Float>](repeating: .zero, count: maxBlobs)
     private var wobBytes = [Float](repeating: 0, count: maxBlobs)
     private var seedBytes = [Float](repeating: 0, count: maxBlobs)
+    private var shapeBytes = [SIMD4<Float>](repeating: SIMD4<Float>(1, 0, 0, 0), count: maxBlobs)
 
     private var koiTextures: [ProviderID: PHKoiTextureSet] = [:]
     private var koiBodyVerts = [PHKoiVert](repeating: PHKoiVert(pos: .zero, uv: .zero), count: (koiSections + 1) * 2)
@@ -647,6 +657,7 @@ final class PHRenderer {
 
         let count = min(sim.blobs.count, Self.maxBlobs)
         let waves = sim.waveAmplitudes()
+        let shapes = sim.blobShapes()
         for i in 0..<count {
             let b = sim.blobs[i]
             let w = waves[i]
@@ -654,6 +665,7 @@ final class PHRenderer {
             wobBytes[i] = w.wob
             // PHBlob.seed est tiré dans [0, 1[ (comme dans design.html) ; le shader multiplie par 50.
             seedBytes[i] = Float(b.seed)
+            shapeBytes[i] = shapes[i]
         }
 
         var params = PHParams(
@@ -739,7 +751,14 @@ final class PHRenderer {
                 hasSeed = true
             }
         }
-        return hasBlobs && hasWob && hasSeed
+        var hasShape = false
+        shapeBytes.withUnsafeBytes { raw in
+            if let base = raw.baseAddress, raw.count > 0 {
+                encoder.setFragmentBytes(base, length: raw.count, index: 8)
+                hasShape = true
+            }
+        }
+        return hasBlobs && hasWob && hasSeed && hasShape
     }
 
     private func encodeKois(
