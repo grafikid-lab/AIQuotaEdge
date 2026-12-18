@@ -87,7 +87,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        if PauseHuile.handleCommandLine(args) { return }
         edge = EdgePanelController(openSettings: { [weak self] in self?.openSettings() })
+        PauseHuile.install(edge: edge)
         UsageStore.shared.refresh(force: true)
         buildStatusItem()
         Updater.shared.start()
