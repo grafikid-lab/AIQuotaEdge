@@ -214,6 +214,9 @@ struct UsageRing: View {
     let id: ProviderID
     let percent: Double?
     let available: Bool
+    /// Service sans pourcentage lisible : anneau complet mais fin (actif, sans plafond connu),
+    /// pour ne pas se lire comme une jauge pleine.
+    var unlimited = false
     let style: AnyShapeStyle
     let layout: EdgeLayout
 
@@ -222,7 +225,11 @@ struct UsageRing: View {
         ZStack {
             Circle()
                 .stroke(Color.white.opacity(0.11), lineWidth: L.ringStroke)
-            if let p = percent {
+            if unlimited {
+                Circle()
+                    .stroke(style, lineWidth: L.ringStroke * 0.4)
+                    .opacity(0.75)
+            } else if let p = percent {
                 Circle()
                     .trim(from: 0, to: max(0.012, p / 100))
                     .stroke(style, style: StrokeStyle(lineWidth: L.ringStroke, lineCap: .round))
@@ -231,7 +238,6 @@ struct UsageRing: View {
             }
             ProviderMark(id: id, lineWidth: 1.7)
                 .frame(width: L.ringD * 0.44, height: L.ringD * 0.44)
-                .opacity(available ? 1 : 0.35)
         }
         .frame(width: L.ringD - L.ringStroke, height: L.ringD - L.ringStroke)
     }
@@ -546,8 +552,8 @@ struct EdgeView: View {
                 let focused = panel.hovered == id && !panel.retracted
                 let dimmed = panel.hovered != nil && !focused && !panel.retracted
                 VStack(spacing: 7 * L.s) {
-                    UsageRing(id: id, percent: pct, available: st.usage != nil || st.isNoLimits,
-                              style: prefs.ringStyle(id, fraction: (pct ?? 0) / 100), layout: L)
+                    UsageRing(id: id, percent: pct, available: st.usage != nil || st.isNoLimits, unlimited: st.isNoLimits,
+                              style: prefs.ringStyle(id, fraction: st.isNoLimits ? 1 : (pct ?? 0) / 100), layout: L)
                         .scaleEffect(focused && !Motion.reduced ? 1.06 : 1)
                     Text(label(st, pct, id))
                         .font(.system(size: (st.isNoLimits ? 12 : 14) * L.s, weight: .semibold).monospacedDigit())

@@ -269,10 +269,12 @@ private struct ProviderRow: View {
         HStack(alignment: .center, spacing: 12) {
             ZStack {
                 Circle().fill(panelInk)
-                Circle().trim(from: 0, to: max(0.02, (store.ringPercent(id) ?? 0) / 100))
-                    .stroke(prefs.ringStyle(id, fraction: (store.ringPercent(id) ?? 0) / 100),
-                            style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                let unlimited = store.state(id).isNoLimits
+                let f = unlimited ? 1 : (store.ringPercent(id) ?? 0) / 100
+                Circle().trim(from: 0, to: max(0.02, f))
+                    .stroke(prefs.ringStyle(id, fraction: f), style: StrokeStyle(lineWidth: unlimited ? 1.2 : 2.5, lineCap: .round))
                     .rotationEffect(.degrees(-90))
+                    .opacity(unlimited ? 0.75 : 1)
                     .padding(2)
                 ProviderMark(id: id, lineWidth: 1.6).padding(9)
             }
