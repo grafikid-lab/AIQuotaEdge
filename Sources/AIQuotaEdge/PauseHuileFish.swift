@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import QuartzCore
 import SwiftUI
 
 /// Image pré-rendue d'une pièce du poisson et son rectangle en points autour de son pivot.
@@ -39,9 +40,10 @@ struct PHFishParts {
 @MainActor
 enum PHFishPainter {
     private static let renderScale: CGFloat = 2.0
-    private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let sRGB: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     /// Génère une fois par service toutes les images à 2 pixels par point.
+    /// Rend nil (et écrit une erreur sur stderr) si le contexte bitmap échoue, sans jamais arrêter l'app.
     static func parts(
         for id: ProviderID,
         color: Color,
@@ -49,7 +51,7 @@ enum PHFishPainter {
         percent: Double?,
         available: Bool,
         layout: EdgeLayout
-    ) -> PHFishParts {
+    ) -> PHFishParts? {
         let D = layout.ringD
         let len = 1.8 * D
         let h = 1.15 * D
@@ -267,6 +269,19 @@ enum PHFishPainter {
             layout: layout
         )
 
+        guard let tailSprite,
+              let bodySprite,
+              let finSprite,
+              let eyeOpen,
+              let eyeBlink,
+              let eyeScared,
+              let mouthSmile,
+              let mouthScared,
+              let medallionSprite
+        else {
+            return nil
+        }
+
         return PHFishParts(
             provider: id,
             ringD: D,
@@ -372,7 +387,7 @@ enum PHFishPainter {
         drawTopDown(sprite.image, in: sprite.rect, ctx: ctx)
     }
 
-    private static func makeSprite(rect: CGRect, draw: (CGContext) -> Void) -> PHFishSprite {
+    private static func makeSprite(rect: CGRect, draw: (CGContext) -> Void) -> PHFishSprite? {
         let pxW = max(1, Int(ceil(rect.width * renderScale)))
         let pxH = max(1, Int(ceil(rect.height * renderScale)))
         let alignedRect = CGRect(
@@ -391,7 +406,8 @@ enum PHFishPainter {
             space: sRGB,
             bitmapInfo: bitmapInfo.rawValue
         ) else {
-            fatalError("Impossible de créer le contexte bitmap pour le poisson")
+            PauseHuile.logError("contexte bitmap du poisson impossible (\(pxW)x\(pxH))")
+            return nil
         }
         // Repère haut-gauche (+y vers le bas), centré sur alignedRect.origin.
         ctx.scaleBy(x: renderScale, y: renderScale)
@@ -403,7 +419,10 @@ enum PHFishPainter {
 
         draw(ctx)
 
-        let image = ctx.makeImage()!
+        guard let image = ctx.makeImage() else {
+            PauseHuile.logError("image bitmap du poisson impossible (\(pxW)x\(pxH))")
+            return nil
+        }
         return PHFishSprite(image: image, rect: alignedRect)
     }
 
@@ -414,7 +433,7 @@ enum PHFishPainter {
         percent: Double?,
         available: Bool,
         layout: EdgeLayout
-    ) -> PHFishSprite {
+    ) -> PHFishSprite? {
         let size = ceil(layout.ringD + 4)
         let fraction = (percent ?? 0) / 100.0
         let style: AnyShapeStyle
@@ -473,6 +492,168 @@ enum PHFishPainter {
     }
 
     private static func cgColor(_ rgb: (CGFloat, CGFloat, CGFloat), alpha: CGFloat) -> CGColor {
-        CGColor(colorSpace: sRGB, components: [rgb.0, rgb.1, rgb.2, alpha])!
+        CGColor(colorSpace: sRGB, components: [rgb.0, rgb.1, rgb.2, alpha])
+            ?? CGColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: alpha)
+    }
+}
+
+// MARK: - Calques animés d'un poisson kawaii à l'écran
+
+/// Monte les images pré-rendues d'un poisson en calques Core Animation dans un conteneur inversé
+/// (isGeometryFlipped = true). Par image, seules les transformations et les images d'œil / bouche changent.
+@MainActor
+final class PHFishLayer {
+    private enum EyeState {
+        case open
+        case blink
+        case scared
+    }
+
+    let provider: ProviderID
+    /// Calque racine du poisson (corps animé puis gommette droite par-dessus).
+    let layer = CALayer()
+
+    private let parts: PHFishParts
+    private let bodyRoot = CALayer()
+    private let tailPivot = CALayer()
+    private let haloLayer = CALayer()
+    private let bodyLayer = CALayer()
+    private let finPivot = CALayer()
+    private let eyeLayer = CALayer()
+    private let mouthLayer = CALayer()
+    private let medallionLayer = CALayer()
+
+    private var eyeState: EyeState = .open
+    private var mouthScared = false
+
+    init(parts: PHFishParts) {
+        self.provider = parts.provider
+        self.parts = parts
+
+        layer.bounds = .zero
+        layer.anchorPoint = .zero
+        layer.position = .zero
+        layer.masksToBounds = false
+
+        bodyRoot.bounds = .zero
+        bodyRoot.anchorPoint = .zero
+        bodyRoot.position = .zero
+        bodyRoot.masksToBounds = false
+        bodyRoot.isHidden = true
+
+        // 1. Queue en éventail autour de son pivot.
+        tailPivot.bounds = .zero
+        tailPivot.anchorPoint = .zero
+        tailPivot.position = parts.tailPivot
+        tailPivot.masksToBounds = false
+        let tailSpriteLayer = Self.makeSpriteLayer(parts.tail)
+        tailPivot.addSublayer(tailSpriteLayer)
+        bodyRoot.addSublayer(tailPivot)
+
+        // 2. Halo dédié sous le corps (shadowPath = ellipse du corps, flou fixe sans calcul CPU par image).
+        haloLayer.bounds = .zero
+        haloLayer.anchorPoint = .zero
+        haloLayer.position = .zero
+        haloLayer.masksToBounds = false
+        haloLayer.shadowPath = CGPath(ellipseIn: parts.bodyEllipseRect, transform: nil)
+        haloLayer.shadowColor = parts.haloColor
+        haloLayer.shadowRadius = 9
+        haloLayer.shadowOpacity = 1
+        haloLayer.shadowOffset = .zero
+        bodyRoot.addSublayer(haloLayer)
+
+        // 3. Corps (nageoire dorsale, dégradé, reflet du dos, joue).
+        Self.configureSpriteLayer(bodyLayer, with: parts.body)
+        bodyRoot.addSublayer(bodyLayer)
+
+        // 4. Nageoire latérale autour de son pivot.
+        finPivot.bounds = .zero
+        finPivot.anchorPoint = .zero
+        finPivot.position = parts.finPivot
+        finPivot.masksToBounds = false
+        let finSpriteLayer = Self.makeSpriteLayer(parts.fin)
+        finPivot.addSublayer(finSpriteLayer)
+        bodyRoot.addSublayer(finPivot)
+
+        // 5. Œil (ouvert, clignement ou peur par échange d'image).
+        Self.configureSpriteLayer(eyeLayer, with: parts.eyeOpen)
+        bodyRoot.addSublayer(eyeLayer)
+
+        // 6. Bouche (sourire ou peur par échange d'image).
+        Self.configureSpriteLayer(mouthLayer, with: parts.mouthSmile)
+        bodyRoot.addSublayer(mouthLayer)
+
+        layer.addSublayer(bodyRoot)
+
+        // 7. Gommette : au-dessus du poisson, toujours droite, centrée sur son point d'attache.
+        medallionLayer.bounds = CGRect(origin: .zero, size: parts.medallion.rect.size)
+        medallionLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        medallionLayer.contents = parts.medallion.image
+        medallionLayer.contentsScale = 2.0
+        medallionLayer.contentsGravity = .resize
+        layer.addSublayer(medallionLayer)
+    }
+
+    /// Met à jour les transformations et expressions du poisson sans animation implicite Core Animation.
+    func update(_ fish: PHFish) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        let g = fish.grow
+        let flip: CGFloat = fish.facingLeft ? -1 : 1
+        let rot = fish.tilt
+
+        if g > 0.01 {
+            bodyRoot.isHidden = false
+            let sq = 0.05 * sin(fish.phase) + (fish.scared > 0 ? 0.06 : 0)
+            bodyRoot.position = fish.p
+            let rotated = CATransform3DMakeRotation(rot, 0, 0, 1)
+            bodyRoot.transform = CATransform3DScale(rotated, flip * g * (1 + sq), g * (1 - 0.8 * sq), 1)
+
+            let wig = sin(fish.phase) * (0.28 + min(fish.speed, 300) / 700)
+            tailPivot.transform = CATransform3DMakeRotation(wig, 0, 0, 1)
+
+            let finRot = 0.5 + 0.45 * sin(1.3 * fish.phase)
+            finPivot.transform = CATransform3DMakeRotation(finRot, 0, 0, 1)
+
+            let nextEye: EyeState = fish.scared > 0 ? .scared : (fish.isBlinking ? .blink : .open)
+            if nextEye != eyeState {
+                eyeState = nextEye
+                switch nextEye {
+                case .open: eyeLayer.contents = parts.eyeOpen.image
+                case .blink: eyeLayer.contents = parts.eyeBlink.image
+                case .scared: eyeLayer.contents = parts.eyeScared.image
+                }
+            }
+
+            let nextMouthScared = fish.scared > 0
+            if nextMouthScared != mouthScared {
+                mouthScared = nextMouthScared
+                mouthLayer.contents = nextMouthScared ? parts.mouthScared.image : parts.mouthSmile.image
+            }
+        } else {
+            bodyRoot.isHidden = true
+        }
+
+        let ms = 1 - 0.22 * g
+        let medOffset = -0.1 * parts.len * g * flip
+        let wx = fish.p.x + cos(rot) * medOffset
+        let wy = fish.p.y + sin(rot) * medOffset
+        medallionLayer.position = CGPoint(x: wx, y: wy)
+        medallionLayer.transform = CATransform3DMakeScale(ms, ms, 1)
+    }
+
+    private static func makeSpriteLayer(_ sprite: PHFishSprite) -> CALayer {
+        let l = CALayer()
+        configureSpriteLayer(l, with: sprite)
+        return l
+    }
+
+    private static func configureSpriteLayer(_ layer: CALayer, with sprite: PHFishSprite) {
+        layer.frame = sprite.rect
+        layer.contents = sprite.image
+        layer.contentsScale = 2.0
+        layer.contentsGravity = .resize
     }
 }

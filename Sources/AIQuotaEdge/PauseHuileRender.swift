@@ -469,20 +469,30 @@ final class PHRenderer {
                     encoder.setVertexBuffer(prepared.slot.rects, offset: 0, index: 3)
                     encoder.setVertexBytes(&screenPt, length: MemoryLayout<SIMD2<Float>>.stride, index: 4)
                     encoder.setFragmentBytes(&params, length: MemoryLayout<PHParams>.stride, index: 0)
+                    var hasBlobs = false
                     blobBytes.withUnsafeBytes { raw in
-                        encoder.setFragmentBytes(raw.baseAddress!, length: raw.count, index: 1)
+                        if let base = raw.baseAddress, raw.count > 0 {
+                            encoder.setFragmentBytes(base, length: raw.count, index: 1)
+                            hasBlobs = true
+                        }
                     }
+                    var hasWob = false
                     wobBytes.withUnsafeBytes { raw in
-                        encoder.setFragmentBytes(raw.baseAddress!, length: raw.count, index: 2)
+                        if let base = raw.baseAddress, raw.count > 0 {
+                            encoder.setFragmentBytes(base, length: raw.count, index: 2)
+                            hasWob = true
+                        }
                     }
                     encoder.setFragmentBuffer(prepared.slot.ranges, offset: 0, index: 5)
                     encoder.setFragmentBuffer(prepared.slot.indices, offset: 0, index: 6)
-                    encoder.drawPrimitives(
-                        type: .triangleStrip,
-                        vertexStart: 0,
-                        vertexCount: 4,
-                        instanceCount: prepared.nonEmptyCount
-                    )
+                    if hasBlobs && hasWob {
+                        encoder.drawPrimitives(
+                            type: .triangleStrip,
+                            vertexStart: 0,
+                            vertexCount: 4,
+                            instanceCount: prepared.nonEmptyCount
+                        )
+                    }
                 }
                 encoder.endEncoding()
                 return
@@ -491,13 +501,23 @@ final class PHRenderer {
 
         encoder.setRenderPipelineState(fullPipeline)
         encoder.setFragmentBytes(&params, length: MemoryLayout<PHParams>.stride, index: 0)
+        var hasBlobs = false
         blobBytes.withUnsafeBytes { raw in
-            encoder.setFragmentBytes(raw.baseAddress!, length: raw.count, index: 1)
+            if let base = raw.baseAddress, raw.count > 0 {
+                encoder.setFragmentBytes(base, length: raw.count, index: 1)
+                hasBlobs = true
+            }
         }
+        var hasWob = false
         wobBytes.withUnsafeBytes { raw in
-            encoder.setFragmentBytes(raw.baseAddress!, length: raw.count, index: 2)
+            if let base = raw.baseAddress, raw.count > 0 {
+                encoder.setFragmentBytes(base, length: raw.count, index: 2)
+                hasWob = true
+            }
         }
-        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        if hasBlobs && hasWob {
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
         encoder.endEncoding()
     }
 
@@ -648,7 +668,7 @@ enum PHSnapshot {
     private static let scale: CGFloat = 2.0
     private static let seed: UInt64 = 42
     private static let screenSize = CGSize(width: 1512, height: 982)
-    private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let sRGB: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     private struct SampleService {
         let id: ProviderID
@@ -843,14 +863,16 @@ enum PHSnapshot {
     private static func makeParts(layout: EdgeLayout) -> [ProviderID: PHFishParts] {
         var out: [ProviderID: PHFishParts] = [:]
         for sv in sampleServices {
-            out[sv.id] = PHFishPainter.parts(
+            if let p = PHFishPainter.parts(
                 for: sv.id,
                 color: sv.color,
                 gradient: sv.gradient,
                 percent: sv.percent,
                 available: sv.available,
                 layout: layout
-            )
+            ) {
+                out[sv.id] = p
+            }
         }
         return out
     }
@@ -1091,7 +1113,7 @@ enum PHSnapshot {
 
         // Ombre portée et fond #1a1c21
         ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: -14), blur: 36, color: CGColor(colorSpace: sRGB, components: [0, 0, 0, 0.45])!)
+        ctx.setShadow(offset: CGSize(width: 0, height: -14), blur: 36, color: sRGBColor(0, 0, 0, 0.45))
         ctx.addPath(rounded)
         ctx.setFillColor(hexCGColor(0x1A1C21, alpha: 1))
         ctx.fillPath()
@@ -1115,8 +1137,8 @@ enum PHSnapshot {
         }
 
         // Lignes de texte factices très sobres pour le contraste des reflets
-        let barColor = CGColor(colorSpace: sRGB, components: [0.78, 0.80, 0.83, 0.14])!
-        let accentColor = CGColor(colorSpace: sRGB, components: [0.51, 0.67, 1.0, 0.18])!
+        let barColor = sRGBColor(0.78, 0.80, 0.83, 0.14)
+        let accentColor = sRGBColor(0.51, 0.67, 1.0, 0.18)
         let widths: [CGFloat] = [0.22, 0.48, 0.36, 0.62, 0.44, 0.28, 0.55, 0.40]
         for i in 0..<lineCount {
             let y = rect.minY + 46 + CGFloat(i) * 22
@@ -1133,17 +1155,21 @@ enum PHSnapshot {
         // Bordure discrète blanc 7 %
         ctx.saveGState()
         ctx.addPath(rounded)
-        ctx.setStrokeColor(CGColor(colorSpace: sRGB, components: [1, 1, 1, 0.07])!)
+        ctx.setStrokeColor(sRGBColor(1, 1, 1, 0.07))
         ctx.setLineWidth(1)
         ctx.strokePath()
         ctx.restoreGState()
+    }
+
+    private static func sRGBColor(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat) -> CGColor {
+        CGColor(colorSpace: sRGB, components: [r, g, b, a]) ?? CGColor(srgbRed: r, green: g, blue: b, alpha: a)
     }
 
     private static func hexCGColor(_ hex: UInt32, alpha: CGFloat) -> CGColor {
         let r = CGFloat((hex >> 16) & 0xFF) / 255.0
         let g = CGFloat((hex >> 8) & 0xFF) / 255.0
         let b = CGFloat(hex & 0xFF) / 255.0
-        return CGColor(colorSpace: sRGB, components: [r, g, b, alpha])!
+        return sRGBColor(r, g, b, alpha)
     }
 
     private static func writePNG(_ image: CGImage, to path: String) -> Bool {

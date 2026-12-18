@@ -6,12 +6,13 @@ import Foundation
 @MainActor
 enum PauseHuile {
     private static weak var edgeController: EdgePanelController?
+    private static var activeController: PauseHuileController?
 
     /// Cache les fenêtres de la pause aux captures d'écran (F13) ; basculer à false pour filmer une démo.
     static let hideFromCapture = true
 
     /// Vrai tant qu'une pause est affichée à l'écran.
-    static var isActive: Bool { false }
+    static var isActive: Bool { activeController != nil }
 
     /// Enregistre le contrôleur du panneau au démarrage (sans effet visuel tant que la pause n'est pas déclenchée).
     static func install(edge: EdgePanelController) {
@@ -39,13 +40,24 @@ enum PauseHuile {
 
     /// Lance une pause immédiatement (bouton « Essayer maintenant »).
     static func startNow() {
-        log("demandé")
+        guard activeController == nil else { return }
+        guard let edge = edgeController else {
+            logError("panneau non initialisé")
+            return
+        }
+        guard let controller = PauseHuileController(edge: edge, onFinished: {
+            activeController = nil
+        }) else {
+            return
+        }
+        activeController = controller
+        controller.start()
     }
 
     /// Termine la pause en cours (clic sur l'anneau, réglage décoché ou abandon).
     static func stop(animated: Bool) {
-        _ = animated
-        log("demandé")
+        guard let controller = activeController else { return }
+        controller.stop(animated: animated, reason: animated ? "clic" : "arrêt")
     }
 
     static var logEnabled: Bool {
@@ -54,6 +66,13 @@ enum PauseHuile {
 
     static func log(_ message: String) {
         guard logEnabled else { return }
+        if let data = "pause-huile : \(message)\n".data(using: .utf8) {
+            try? FileHandle.standardError.write(contentsOf: data)
+        }
+    }
+
+    /// Écrit toujours une erreur sur la sortie d'erreur (indépendamment de AIQUOTAEDGE_PAUSE_LOG).
+    static func logError(_ message: String) {
         if let data = "pause-huile : \(message)\n".data(using: .utf8) {
             try? FileHandle.standardError.write(contentsOf: data)
         }
