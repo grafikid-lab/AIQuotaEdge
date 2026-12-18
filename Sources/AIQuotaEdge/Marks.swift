@@ -27,19 +27,28 @@ struct ProviderMark: View {
     }
 }
 
-/// Un M en carrés, à la manière des pixels de Mistral.
+/// Le M de Mistral : cinq rangées de carrés en dégradé (jaune en haut, rouge en bas), la rangée
+/// du bas élargie d'un carré de chaque côté (l'empattement). Couleurs fixes, quel que soit le fond.
 private struct BlockMMark: View {
-    private static let cells: [(Int, Int)] = [
-        (0, 0), (4, 0), (0, 1), (1, 1), (3, 1), (4, 1),
-        (0, 2), (2, 2), (4, 2), (0, 3), (4, 3), (0, 4), (4, 4)
+    /// Colonnes pleines de chaque rangée, sur une grille de 7 (le corps du M occupe 1 à 5).
+    private static let rows: [(cols: [Int], hex: String)] = [
+        ([1, 5], "#FFD800"),
+        ([1, 2, 4, 5], "#FFAF00"),
+        ([1, 2, 3, 4, 5], "#FF8205"),
+        ([1, 3, 5], "#FA500F"),
+        ([0, 1, 2, 4, 5, 6], "#E10500")
     ]
     var body: some View {
         Canvas { ctx, size in
-            let c = min(size.width, size.height) * 0.76 / 5
-            let o = CGPoint(x: (size.width - c * 5) / 2, y: (size.height - c * 5) / 2)
-            for (x, y) in Self.cells {
-                let r = CGRect(x: o.x + CGFloat(x) * c, y: o.y + CGFloat(y) * c, width: c, height: c)
-                ctx.fill(Path(r), with: .foreground)
+            let c = min(size.width, size.height) * 0.86 / 7
+            let o = CGPoint(x: (size.width - c * 7) / 2, y: (size.height - c * 5) / 2)
+            for (y, row) in Self.rows.enumerated() {
+                var path = Path()
+                for x in row.cols {
+                    // Un rien plus large que la case : pas de fil clair entre deux carrés voisins.
+                    path.addRect(CGRect(x: o.x + CGFloat(x) * c, y: o.y + CGFloat(y) * c, width: c + 0.5, height: c + 0.5))
+                }
+                ctx.fill(path, with: .color(Color(hex: row.hex)))
             }
         }
     }
