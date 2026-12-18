@@ -20,7 +20,11 @@ enum PauseHuile {
 
     /// Traite les options en ligne de commande propres à la pause (--pause-check, --pause-snapshot).
     static func handleCommandLine(_ args: [String]) -> Bool {
-        _ = args
+        if args.contains("--pause-check") {
+            let code = PHCheck.run()
+            fflush(stdout)
+            exit(code)
+        }
         return false
     }
 
