@@ -31,7 +31,7 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
         case .codex: return "#A78BFA"          // violet
         case .claude: return "#D97757"         // orange saumon de Claude
         case .antigravity: return "#4285F4"    // bleu dominant du logo ; dégradé par défaut
-        case .copilot: return "#3FB950"        // vert GitHub (logo noir et blanc)
+        case .copilot: return "#F2598A"        // rose du logo Copilot 2026 ; dégradé par défaut
         case .cursor: return "#F2F2F2"         // logo noir : blanc sur l'encre
         case .vibe: return "#FA520F"           // orange Mistral
         }
@@ -42,6 +42,7 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .claude: return "#FF5A5F"
         case .antigravity: return "#34E5B0"
+        case .copilot: return "#3FB950"
         default: return nil
         }
     }

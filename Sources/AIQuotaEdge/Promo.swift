@@ -342,6 +342,10 @@ private struct PromoPanel: View {
             return AnyShapeStyle(AngularGradient(colors: Prefs.antigravityStops, center: .center,
                                                  startAngle: .degrees(0), endAngle: .degrees(360 * fraction)))
         }
+        if id == .copilot {
+            return AnyShapeStyle(AngularGradient(colors: Prefs.copilotStops, center: .center,
+                                                 startAngle: .degrees(0), endAngle: .degrees(360 * fraction)))
+        }
         return AnyShapeStyle(Color(hex: id.defaultColorHex))
     }
 }

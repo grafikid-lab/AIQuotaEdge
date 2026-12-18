@@ -112,11 +112,15 @@ final class Prefs: ObservableObject {
     /// Dégradé du logo Mistral, du jaune au rouge.
     static let mistralStops: [Color] = ["#FFD800", "#FFAF00", "#FF8205", "#FA500F", "#E10500"].map { Color(hex: $0) }
 
+    /// Dégradé du logo Copilot 2026 : bleu, vert, jaune du pavé du haut, puis orange, rose, violet de celui du bas.
+    static let copilotStops: [Color] = ["#109DF2", "#AAD445", "#FFD400", "#FFB152", "#F2598A", "#8C48FF"].map { Color(hex: $0) }
+
     /// Remplissage de l'arc : dégradé étalé sur la longueur utilisée, sinon la couleur unie.
-    /// Vibe prend le dégradé Mistral tant que sa couleur n'a pas été changée.
+    /// Vibe et Copilot prennent le dégradé de leur logo tant que leur couleur n'a pas été changée.
     func ringStyle(_ id: ProviderID, fraction: Double) -> AnyShapeStyle {
-        if id == .vibe, (colors[.vibe] ?? id.defaultColorHex).uppercased() == id.defaultColorHex {
-            return AnyShapeStyle(AngularGradient(colors: Self.mistralStops, center: .center,
+        let brand: [Color]? = id == .vibe ? Self.mistralStops : id == .copilot ? Self.copilotStops : nil
+        if let brand, (colors[id] ?? id.defaultColorHex).uppercased() == id.defaultColorHex {
+            return AnyShapeStyle(AngularGradient(colors: brand, center: .center,
                                                  startAngle: .degrees(0), endAngle: .degrees(360 * max(fraction, 0.05))))
         }
         guard id == .antigravity, antigravityGradient else { return AnyShapeStyle(color(id)) }
