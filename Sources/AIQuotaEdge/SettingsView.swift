@@ -199,6 +199,7 @@ struct SettingsView: View {
                 }
             }
 
+            PauseHuileSection()
             Section("Système") {
                 Toggle("Ouvrir à l'ouverture de session", isOn: Binding(
                     get: { login.enabled }, set: { login.set($0) }))
