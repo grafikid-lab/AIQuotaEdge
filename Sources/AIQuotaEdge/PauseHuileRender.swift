@@ -95,6 +95,272 @@ fragment float4 tile_fragment(VOut in [[stage_in]], constant Params &P [[buffer(
 """
 }
 
+// MARK: - Découpage en tuiles (48 pt, sans allocation par image, anneau de 3 tampons F17)
+
+/// Calcule les tuiles non vides de 48 pt et remplit un anneau de 3 tampons Metal réutilisés.
+final class PHTiles {
+    static let tileSize: CGFloat = 48
+    static let ringCount = 3
+
+    struct Slot {
+        let rects: MTLBuffer
+        let ranges: MTLBuffer
+        let indices: MTLBuffer
+    }
+
+    struct Prepared {
+        let slot: Slot
+        let nonEmptyCount: Int
+        let totalTiles: Int
+        let screenPt: SIMD2<Float>
+    }
+
+    private struct TileBounds {
+        var minX: Int
+        var maxX: Int
+        var minY: Int
+        var maxY: Int
+
+        static let empty = TileBounds(minX: 1, maxX: 0, minY: 1, maxY: 0)
+        var isValid: Bool { minX <= maxX && minY <= maxY }
+    }
+
+    private let device: MTLDevice
+    private let inflightSemaphore = DispatchSemaphore(value: ringCount)
+    private var slots: [Slot] = []
+    private var capacityTiles: Int = 0
+    private var ringIndex: Int = 0
+
+    // Tableaux réutilisés d'une image à l'autre (aucune allocation par image).
+    private var tileActive: [UInt8] = []
+    private var tileBlobCounts: [UInt16] = []
+    private var tileOffsets: [UInt32] = []
+    private var blobBounds: [TileBounds] = Array(repeating: .empty, count: PHRenderer.maxBlobs)
+
+    private(set) var lastNonEmptyCount: Int = 0
+    private(set) var lastTotalTiles: Int = 0
+
+    init(device: MTLDevice) {
+        self.device = device
+    }
+
+    /// Prépare les tampons de tuiles pour l'image courante dans le prochain emplacement de l'anneau.
+    func prepare(
+        sim: PHSimulation,
+        blobCount: Int,
+        screenSize: CGSize,
+        commandBuffer: MTLCommandBuffer
+    ) -> Prepared? {
+        guard screenSize.width > 0 && screenSize.height > 0 else { return nil }
+        let cols = max(1, Int(ceil(screenSize.width / Self.tileSize)))
+        let rows = max(1, Int(ceil(screenSize.height / Self.tileSize)))
+        let totalTiles = cols * rows
+
+        guard ensureCapacity(totalTiles: totalTiles) else { return nil }
+
+        for cell in 0..<totalTiles {
+            tileActive[cell] = 0
+            tileBlobCounts[cell] = 0
+        }
+
+        let u = sim.geometry.u
+
+        // Tant que colAmt > 0, activer les tuiles de la colonne et de la lèvre élargies de 140u (dissolution) et 30u (ombre).
+        if sim.colAmt > 0.001 {
+            let margin = (140.0 + 30.0) * u
+            markRect(sim.geometry.columnRect.insetBy(dx: -margin, dy: -margin), cols: cols, rows: rows)
+            markRect(sim.geometry.lipRect.insetBy(dx: -margin, dy: -margin), cols: cols, rows: rows)
+        }
+
+        // Passe 1a : activation des tuiles pouvant contenir un pixel visible (influence 1.5 r + 40u + 1 pt).
+        // Passe 1b : affectation des gouttes aux seules tuiles actives avec portée élargie (1.5 r + 80u)
+        // afin de couvrir le chaînage de smin entre plusieurs gouttes voisines sans activer de tuiles vides.
+        let k = 40.0 * u
+        for i in 0..<blobCount {
+            let b = sim.blobs[i]
+            let activeReach = 1.5 * b.r + k + 1.0
+            let activeBounds = computeBounds(
+                minX: b.p.x - activeReach,
+                maxX: b.p.x + activeReach,
+                minY: b.p.y - activeReach,
+                maxY: b.p.y + activeReach,
+                cols: cols,
+                rows: rows
+            )
+            if activeBounds.isValid {
+                for ty in activeBounds.minY...activeBounds.maxY {
+                    let row = ty * cols
+                    for tx in activeBounds.minX...activeBounds.maxX {
+                        tileActive[row + tx] = 1
+                    }
+                }
+            }
+        }
+
+        for i in 0..<blobCount {
+            let b = sim.blobs[i]
+            let listReach = 1.5 * b.r + 2.0 * k
+            let bounds = computeBounds(
+                minX: b.p.x - listReach,
+                maxX: b.p.x + listReach,
+                minY: b.p.y - listReach,
+                maxY: b.p.y + listReach,
+                cols: cols,
+                rows: rows
+            )
+            blobBounds[i] = bounds
+            if bounds.isValid {
+                for ty in bounds.minY...bounds.maxY {
+                    let row = ty * cols
+                    for tx in bounds.minX...bounds.maxX {
+                        let cell = row + tx
+                        if tileActive[cell] != 0 {
+                            tileBlobCounts[cell] &+= 1
+                        }
+                    }
+                }
+            }
+        }
+
+        // Synchronisation de l'anneau de 3 tampons (F17) : libéré à la fin du commandBuffer.
+        inflightSemaphore.wait()
+        let sem = inflightSemaphore
+        commandBuffer.addCompletedHandler { _ in
+            sem.signal()
+        }
+        let slot = slots[ringIndex]
+        ringIndex = (ringIndex + 1) % Self.ringCount
+
+        let rectsPtr = slot.rects.contents().bindMemory(to: SIMD4<Float>.self, capacity: capacityTiles)
+        let rangesPtr = slot.ranges.contents().bindMemory(to: SIMD2<UInt32>.self, capacity: capacityTiles)
+        let indicesPtr = slot.indices.contents().bindMemory(to: UInt16.self, capacity: capacityTiles * PHRenderer.maxBlobs)
+
+        let screenW = Float(screenSize.width)
+        let screenH = Float(screenSize.height)
+        let tileF = Float(Self.tileSize)
+
+        // Somme préfixée : émet les rectangles et plages des tuiles non vides.
+        var nonEmpty = 0
+        var cursor: UInt32 = 0
+        for ty in 0..<rows {
+            let y0 = Float(ty) * tileF
+            let h = min(tileF, screenH - y0)
+            let row = ty * cols
+            for tx in 0..<cols {
+                let cell = row + tx
+                if tileActive[cell] != 0 {
+                    let x0 = Float(tx) * tileF
+                    let w = min(tileF, screenW - x0)
+                    let n = UInt32(tileBlobCounts[cell])
+                    rectsPtr[nonEmpty] = SIMD4<Float>(x0, y0, w, h)
+                    rangesPtr[nonEmpty] = SIMD2<UInt32>(cursor, n)
+                    tileOffsets[cell] = cursor
+                    cursor += n
+                    nonEmpty += 1
+                }
+            }
+        }
+
+        // Passe 2 : remplit les indices UInt16 dans l'ordre exact des gouttes (0 ..< blobCount).
+        for i in 0..<blobCount {
+            let bounds = blobBounds[i]
+            if bounds.isValid {
+                let blobIdx = UInt16(i)
+                for ty in bounds.minY...bounds.maxY {
+                    let row = ty * cols
+                    for tx in bounds.minX...bounds.maxX {
+                        let cell = row + tx
+                        if tileActive[cell] != 0 {
+                            let pos = Int(tileOffsets[cell])
+                            indicesPtr[pos] = blobIdx
+                            tileOffsets[cell] = UInt32(pos + 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        lastNonEmptyCount = nonEmpty
+        lastTotalTiles = totalTiles
+
+        return Prepared(
+            slot: slot,
+            nonEmptyCount: nonEmpty,
+            totalTiles: totalTiles,
+            screenPt: SIMD2<Float>(screenW, screenH)
+        )
+    }
+
+    private func ensureCapacity(totalTiles: Int) -> Bool {
+        if totalTiles <= capacityTiles && slots.count == Self.ringCount {
+            return true
+        }
+        let rectsLen = totalTiles * MemoryLayout<SIMD4<Float>>.stride
+        let rangesLen = totalTiles * MemoryLayout<SIMD2<UInt32>>.stride
+        let indicesLen = totalTiles * PHRenderer.maxBlobs * MemoryLayout<UInt16>.stride
+
+        var newSlots: [Slot] = []
+        newSlots.reserveCapacity(Self.ringCount)
+        for _ in 0..<Self.ringCount {
+            guard let rects = device.makeBuffer(length: rectsLen, options: .storageModeShared),
+                  let ranges = device.makeBuffer(length: rangesLen, options: .storageModeShared),
+                  let indices = device.makeBuffer(length: indicesLen, options: .storageModeShared)
+            else {
+                return false
+            }
+            newSlots.append(Slot(rects: rects, ranges: ranges, indices: indices))
+        }
+
+        tileActive = [UInt8](repeating: 0, count: totalTiles)
+        tileBlobCounts = [UInt16](repeating: 0, count: totalTiles)
+        tileOffsets = [UInt32](repeating: 0, count: totalTiles)
+        slots = newSlots
+        capacityTiles = totalTiles
+        return true
+    }
+
+    private func markRect(_ rect: CGRect, cols: Int, rows: Int) {
+        let bounds = computeBounds(
+            minX: rect.minX,
+            maxX: rect.maxX,
+            minY: rect.minY,
+            maxY: rect.maxY,
+            cols: cols,
+            rows: rows
+        )
+        guard bounds.isValid else { return }
+        for ty in bounds.minY...bounds.maxY {
+            let row = ty * cols
+            for tx in bounds.minX...bounds.maxX {
+                tileActive[row + tx] = 1
+            }
+        }
+    }
+
+    private func computeBounds(
+        minX: CGFloat,
+        maxX: CGFloat,
+        minY: CGFloat,
+        maxY: CGFloat,
+        cols: Int,
+        rows: Int
+    ) -> TileBounds {
+        let rawMinX = Int(floor(minX / Self.tileSize))
+        let rawMaxX = Int(floor(maxX / Self.tileSize))
+        let rawMinY = Int(floor(minY / Self.tileSize))
+        let rawMaxY = Int(floor(maxY / Self.tileSize))
+        if rawMaxX < 0 || rawMinX >= cols || rawMaxY < 0 || rawMinY >= rows {
+            return .empty
+        }
+        return TileBounds(
+            minX: max(0, rawMinX),
+            maxX: min(cols - 1, rawMaxX),
+            minY: max(0, rawMinY),
+            maxY: min(rows - 1, rawMaxY)
+        )
+    }
+}
+
 // MARK: - Paramètres uniformes et moteur de rendu Metal
 
 struct PHParams {
@@ -104,19 +370,25 @@ struct PHParams {
     var amt: SIMD4<Float>
 }
 
-/// Compile le shader Metal à l'exécution et encode le rendu plein écran de l'encre.
+/// Compile le shader Metal à l'exécution et encode le rendu en tuiles (ou plein écran) de l'encre.
 final class PHRenderer {
     static let maxBlobs = 64
 
     let device: MTLDevice
     let fullPipeline: MTLRenderPipelineState
     let tilePipeline: MTLRenderPipelineState
+    let tiles: PHTiles
+
+    /// Rendu en tuiles actif par défaut ; AIQUOTAEDGE_PAUSE_TILES=0 force le plein écran.
+    var useTiles: Bool
 
     private var blobBytes = [SIMD4<Float>](repeating: .zero, count: maxBlobs)
     private var wobBytes = [Float](repeating: 0, count: maxBlobs)
 
     init?(device: MTLDevice) {
         self.device = device
+        self.tiles = PHTiles(device: device)
+        self.useTiles = ProcessInfo.processInfo.environment["AIQUOTAEDGE_PAUSE_TILES"] != "0"
         do {
             let library = try device.makeLibrary(source: PHShader.source, options: nil)
             guard let fullV = library.makeFunction(name: "full_vertex"),
@@ -148,12 +420,13 @@ final class PHRenderer {
         }
     }
 
-    /// Encode une passe de rendu plein écran pour l'état courant de la simulation.
+    /// Encode une passe de rendu (en tuiles par défaut, ou plein écran si demandé) pour l'état courant.
     func encode(
         pass: MTLRenderPassDescriptor,
         commandBuffer: MTLCommandBuffer,
         sim: PHSimulation,
-        pixelsPerPoint: CGFloat
+        pixelsPerPoint: CGFloat,
+        useTiles overrideTiles: Bool? = nil
     ) {
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
 
@@ -173,6 +446,49 @@ final class PHRenderer {
             amt: SIMD4<Float>(Float(sim.colAmt), Float(sim.sheen), Float(sim.geometry.shadowSign), Float(sim.colAmt))
         )
 
+        let drawTiled = overrideTiles ?? self.useTiles
+        if drawTiled {
+            let renderScreenSize: CGSize
+            if let tex = pass.colorAttachments[0].texture, pixelsPerPoint > 0 {
+                renderScreenSize = CGSize(
+                    width: CGFloat(tex.width) / pixelsPerPoint,
+                    height: CGFloat(tex.height) / pixelsPerPoint
+                )
+            } else {
+                renderScreenSize = sim.geometry.screenSize
+            }
+            if let prepared = tiles.prepare(
+                sim: sim,
+                blobCount: count,
+                screenSize: renderScreenSize,
+                commandBuffer: commandBuffer
+            ) {
+                if prepared.nonEmptyCount > 0 {
+                    var screenPt = prepared.screenPt
+                    encoder.setRenderPipelineState(tilePipeline)
+                    encoder.setVertexBuffer(prepared.slot.rects, offset: 0, index: 3)
+                    encoder.setVertexBytes(&screenPt, length: MemoryLayout<SIMD2<Float>>.stride, index: 4)
+                    encoder.setFragmentBytes(&params, length: MemoryLayout<PHParams>.stride, index: 0)
+                    blobBytes.withUnsafeBytes { raw in
+                        encoder.setFragmentBytes(raw.baseAddress!, length: raw.count, index: 1)
+                    }
+                    wobBytes.withUnsafeBytes { raw in
+                        encoder.setFragmentBytes(raw.baseAddress!, length: raw.count, index: 2)
+                    }
+                    encoder.setFragmentBuffer(prepared.slot.ranges, offset: 0, index: 5)
+                    encoder.setFragmentBuffer(prepared.slot.indices, offset: 0, index: 6)
+                    encoder.drawPrimitives(
+                        type: .triangleStrip,
+                        vertexStart: 0,
+                        vertexCount: 4,
+                        instanceCount: prepared.nonEmptyCount
+                    )
+                }
+                encoder.endEncoding()
+                return
+            }
+        }
+
         encoder.setRenderPipelineState(fullPipeline)
         encoder.setFragmentBytes(&params, length: MemoryLayout<PHParams>.stride, index: 0)
         blobBytes.withUnsafeBytes { raw in
@@ -183,6 +499,138 @@ final class PHRenderer {
         }
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()
+    }
+
+    /// Contrôle d'identité tuiles / plein écran sur les états 2 et 4 de --pause-snapshot (écart <= 1/255 par canal).
+    static func tilesMatchFullScreen() -> String? {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue(),
+              let renderer = PHRenderer(device: device)
+        else {
+            return "Metal indisponible"
+        }
+
+        let screenSize = CGSize(width: 1512, height: 982)
+        let scale: CGFloat = 2.0
+        let pxW = Int(screenSize.width * scale)
+        let pxH = Int(screenSize.height * scale)
+
+        let texDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: pxW,
+            height: pxH,
+            mipmapped: false
+        )
+        texDesc.usage = [.renderTarget]
+        texDesc.storageMode = .shared
+        guard let texture = device.makeTexture(descriptor: texDesc) else {
+            return "création de texture Metal impossible"
+        }
+
+        let dt = 1.0 / 30.0
+        let providers: [ProviderID] = [.codex, .claude, .antigravity, .copilot, .cursor]
+        let layout = EdgeLayout(s: 0.9, n: providers.count, edge: .right, sessions: true)
+
+        func makeBaseSim() -> PHSimulation {
+            let geom = PHGeometry.virtual(screen: screenSize, layout: layout, retracted: false)
+            return PHSimulation(geometry: geom, providers: providers, seed: 42, still: false)
+        }
+
+        func advance(_ sim: PHSimulation, seconds: Double) {
+            let steps = Int((seconds / dt).rounded())
+            for _ in 0..<steps {
+                sim.step(dt: dt, mouse: nil, mouseVelocity: .zero, buttonDown: false)
+            }
+        }
+
+        // État 2 : 20 s d'huile.
+        let sim2 = makeBaseSim()
+        sim2.melt()
+        advance(sim2, seconds: 2.8 + 20.0)
+
+        // État 4 : 0,25 s après un clic court sur la plus grosse flaque.
+        let sim4 = makeBaseSim()
+        sim4.melt()
+        advance(sim4, seconds: 2.8 + 20.0)
+        if let biggest = sim4.blobs.filter({ !$0.fixed }).max(by: { $0.r < $1.r }) {
+            sim4.burst(id: biggest.id, power: 1)
+        }
+        advance(sim4, seconds: 0.25)
+
+        let bytesPerRow = pxW * 4
+        let byteCount = bytesPerRow * pxH
+        var fullBytes = [UInt8](repeating: 0, count: byteCount)
+        var tileBytes = [UInt8](repeating: 0, count: byteCount)
+        let logDiag = ProcessInfo.processInfo.environment["AIQUOTAEDGE_PAUSE_LOG"] == "1"
+
+        func renderBytes(sim: PHSimulation, tiled: Bool, into dest: inout [UInt8]) -> Bool {
+            guard let cmd = queue.makeCommandBuffer() else { return false }
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = texture
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            pass.colorAttachments[0].storeAction = .store
+            renderer.encode(pass: pass, commandBuffer: cmd, sim: sim, pixelsPerPoint: scale, useTiles: tiled)
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            texture.getBytes(
+                &dest,
+                bytesPerRow: bytesPerRow,
+                from: MTLRegionMake2D(0, 0, pxW, pxH),
+                mipmapLevel: 0
+            )
+            return true
+        }
+
+        let cases: [(String, PHSimulation)] = [("etat-2-huile", sim2), ("etat-4-eclat", sim4)]
+        for (label, sim) in cases {
+            guard renderBytes(sim: sim, tiled: false, into: &fullBytes),
+                  renderBytes(sim: sim, tiled: true, into: &tileBytes)
+            else {
+                return "\(label) : échec du rendu Metal"
+            }
+
+            if renderer.tiles.lastNonEmptyCount == 0 {
+                return "\(label) : aucune tuile non vide émise"
+            }
+
+            var maxDiff = 0
+            var diffPixels = 0
+            var worstX = 0
+            var worstY = 0
+            for y in 0..<pxH {
+                let rowOff = y * bytesPerRow
+                for x in 0..<pxW {
+                    let off = rowOff + x * 4
+                    let d0 = abs(Int(fullBytes[off]) - Int(tileBytes[off]))
+                    let d1 = abs(Int(fullBytes[off + 1]) - Int(tileBytes[off + 1]))
+                    let d2 = abs(Int(fullBytes[off + 2]) - Int(tileBytes[off + 2]))
+                    let d3 = abs(Int(fullBytes[off + 3]) - Int(tileBytes[off + 3]))
+                    let localMax = max(max(d0, d1), max(d2, d3))
+                    if localMax > 0 {
+                        diffPixels += 1
+                        if localMax > maxDiff {
+                            maxDiff = localMax
+                            worstX = x
+                            worstY = y
+                        }
+                    }
+                }
+            }
+
+            if logDiag {
+                let msg = "pause-huile : tuiles-identiques \(label) · ecart max \(maxDiff)/255 · px differents \(diffPixels) · tuiles \(renderer.tiles.lastNonEmptyCount)/\(renderer.tiles.lastTotalTiles)\n"
+                if let data = msg.data(using: .utf8) {
+                    try? FileHandle.standardError.write(contentsOf: data)
+                }
+            }
+
+            if maxDiff > 1 {
+                return "\(label) : écart max \(maxDiff)/255 (\(diffPixels) px différents, pire en (\(worstX), \(worstY)))"
+            }
+        }
+
+        return nil
     }
 
     private static func writeShaderError(_ message: String) {

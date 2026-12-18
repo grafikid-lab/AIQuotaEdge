@@ -1308,6 +1308,7 @@ enum PHCheck {
             ("determinisme", checkDeterminisme),
             ("nature-morte", checkNatureMorte),
             ("cout-pas", checkCoutPas),
+            ("tuiles-identiques", PHRenderer.tilesMatchFullScreen),
         ]
 
         var okCount = 0
