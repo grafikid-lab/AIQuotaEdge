@@ -50,6 +50,10 @@ enum PauseHuile {
     /// Lance une pause immédiatement (bouton « Essayer maintenant » ou échéance du minuteur).
     static func startNow() {
         guard activeController == nil else { return }
+        guard Prefs.shared.edge != .top else {
+            log("pas de pause : panneau en haut")
+            return
+        }
         guard let edge = edgeController else {
             logError("panneau non initialisé")
             return
@@ -426,6 +430,9 @@ enum PauseHuileGuard {
         edge: EdgePanelController?,
         knownVideoPlaying: Bool?
     ) -> (reason: String?, videoChecked: Bool?) {
+        if Prefs.shared.edge == .top {
+            return ("panneau en haut", knownVideoPlaying)
+        }
         if !Prefs.shared.panelVisible {
             return ("panneau masqué", knownVideoPlaying)
         }

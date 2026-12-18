@@ -323,7 +323,7 @@ struct SessionRingMark: View {
             }
             .frame(width: L.ringD - L.ringStroke, height: L.ringD - L.ringStroke)
         }
-        .frame(width: L.colW)
+        .frame(width: L.itemW)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(waiting == 1 ? "1 session t'attend" : "\(waiting) sessions t'attendent")
     }

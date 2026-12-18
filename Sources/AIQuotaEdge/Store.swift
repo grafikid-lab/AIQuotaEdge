@@ -11,6 +11,8 @@ final class Prefs: ObservableObject {
 
     @Published var edge: DockEdge { didSet { d.set(edge.rawValue, forKey: "edge") } }
     @Published var verticalPosition: Double { didSet { d.set(verticalPosition, forKey: "verticalPosition") } }
+    /// Position le long du bord haut : 0 = gauche, 1 = droite.
+    @Published var horizontalPosition: Double { didSet { d.set(horizontalPosition, forKey: "horizontalPosition") } }
     @Published var scale: Double { didSet { d.set(scale, forKey: "scale") } }
     @Published var screenIndex: Int { didSet { d.set(screenIndex, forKey: "screenIndex") } }
     @Published var autoRetract: Bool { didSet { d.set(autoRetract, forKey: "autoRetract") } }
@@ -43,6 +45,7 @@ final class Prefs: ObservableObject {
     private init() {
         edge = DockEdge(rawValue: d.string(forKey: "edge") ?? "") ?? .right
         verticalPosition = d.object(forKey: "verticalPosition") as? Double ?? 0.5
+        horizontalPosition = d.object(forKey: "horizontalPosition") as? Double ?? 0.5
         scale = d.object(forKey: "scale") as? Double ?? 0.9
         screenIndex = d.object(forKey: "screenIndex") as? Int ?? 0
         autoRetract = d.object(forKey: "autoRetract") as? Bool ?? false
@@ -106,8 +109,16 @@ final class Prefs: ObservableObject {
     static let antigravityStops: [Color] = [Color(hex: "#EA4335"), Color(hex: "#FBBC04"),
                                             Color(hex: "#34A853"), Color(hex: "#4285F4")]
 
+    /// Dégradé du logo Mistral, du jaune au rouge.
+    static let mistralStops: [Color] = ["#FFD800", "#FFAF00", "#FF8205", "#FA500F", "#E10500"].map { Color(hex: $0) }
+
     /// Remplissage de l'arc : dégradé étalé sur la longueur utilisée, sinon la couleur unie.
+    /// Vibe prend le dégradé Mistral tant que sa couleur n'a pas été changée.
     func ringStyle(_ id: ProviderID, fraction: Double) -> AnyShapeStyle {
+        if id == .vibe, (colors[.vibe] ?? id.defaultColorHex).uppercased() == id.defaultColorHex {
+            return AnyShapeStyle(AngularGradient(colors: Self.mistralStops, center: .center,
+                                                 startAngle: .degrees(0), endAngle: .degrees(360 * max(fraction, 0.05))))
+        }
         guard id == .antigravity, antigravityGradient else { return AnyShapeStyle(color(id)) }
         return AnyShapeStyle(AngularGradient(colors: Self.antigravityStops, center: .center,
                                              startAngle: .degrees(0), endAngle: .degrees(360 * max(fraction, 0.05))))
@@ -130,7 +141,7 @@ final class Prefs: ObservableObject {
     }
 
     func resetAppearance() {
-        edge = .right; verticalPosition = 0.5; scale = 0.9; autoRetract = false
+        edge = .right; verticalPosition = 0.5; horizontalPosition = 0.5; scale = 0.9; autoRetract = false
         for id in ProviderID.allCases { colors[id] = id.defaultColorHex }
         antigravityGradient = true
     }
@@ -147,7 +158,9 @@ final class UsageStore: ObservableObject {
     @Published private(set) var antigravityGroups: [AntigravityGroup] = []
     /// Coût équivalent API depuis le début de la fenêtre hebdomadaire.
     @Published private(set) var costs: [ProviderID: CostEstimate] = [:]
-    /// Forfait lu sur la machine quand l'usage ne l'est pas (Copilot, Cursor).
+    /// Tokens de la semaine quand aucun tarif ne donne de coût (Vibe).
+    @Published private(set) var tokens: [ProviderID: TokenCount] = [:]
+    /// Forfait lu sur la machine quand l'usage ne l'est pas (Copilot, Cursor, Vibe).
     @Published private(set) var detectedPlans: [ProviderID: String] = [:]
     private var costRunning = false
     private var extraRunning = false
@@ -192,6 +205,9 @@ final class UsageStore: ObservableObject {
             let (codexLive, codexFail) = wantCodex ? LiveLimits.shared.codex(force: force) : (nil, nil)
             if let u = codexLive {
                 codex = .ok(u)
+            } else if codexFail == .noPlan {
+                // Clé API : d'anciens relevés de forfait ne décrivent pas la facturation actuelle.
+                codex = .noLimits(UsageStore.codexNoPlan)
             } else {
                 do { codex = .ok(try CodexProvider.fetch()) } catch {
                     codex = .unavailable((codexFail.map { $0.message("Codex") + " " } ?? "") + error.localizedDescription)
@@ -201,6 +217,8 @@ final class UsageStore: ObservableObject {
             let (claudeLive, claudeFail) = wantClaude ? LiveLimits.shared.claude(force: force) : (nil, nil)
             if let u = claudeLive {
                 claude = .ok(u)
+            } else if claudeFail == .noPlan {
+                claude = .noLimits(UsageStore.payAsYouGo)
             } else if let u = ClaudeAppHistory.recent() {
                 claude = .ok(u)
             } else {
@@ -223,6 +241,7 @@ final class UsageStore: ObservableObject {
             do {
                 let groups = try await AntigravityProvider.fetchGroups()
                 self.antigravityGroups = groups
+                if groups.isEmpty { self.states[.antigravity] = .unavailable("agy ne renvoie aucun quota pour ce compte.") }
                 self.rebuildAntigravity()
             } catch {
                 self.antigravityGroups = []
@@ -231,12 +250,16 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    /// Copilot (réseau, via gh) et Cursor : au plus une lecture toutes les 5 min, sauf « Actualiser ».
+    nonisolated static let payAsYouGo = "Paiement à l'usage (clé API) : pas de limite de forfait. Le coût de la semaine est ce que tu paies."
+    nonisolated static let codexNoPlan = "Pas de limite de forfait : Codex est connecté par clé API (paiement à l'usage), ou à aucun compte ChatGPT."
+
+    /// Copilot (réseau, via gh), Cursor et Vibe : au plus une lecture toutes les 5 min, sauf « Actualiser ».
     private func refreshExtras(force: Bool) {
         guard !extraRunning else { return }
         if !force, let last = extraLast, Date().timeIntervalSince(last) < max(300, prefs.refreshSeconds) - 1 { return }
         extraRunning = true
         let wantCopilot = prefs.enabled[.copilot] ?? true, wantCursor = prefs.enabled[.cursor] ?? true
+        let wantVibe = prefs.enabled[.vibe] ?? true
         Task {
             defer { self.extraRunning = false; self.extraLast = Date() }
             if wantCopilot {
@@ -249,14 +272,20 @@ final class UsageStore: ObservableObject {
                 self.states[.cursor] = r.state
                 self.detectedPlans[.cursor] = r.plan
             }
+            if wantVibe {
+                let since = Date().addingTimeInterval(-7 * 86400)
+                let r = await Task.detached(priority: .utility) { Vibe.fetch(since: since) }.value
+                self.states[.vibe] = r.state
+                self.detectedPlans[.vibe] = r.plan
+                self.tokens[.vibe] = r.tokens
+            }
         }
     }
 
-    /// Forfait à afficher : lu sur la machine, sinon celui des réglages.
+    /// Forfait à afficher : seulement s'il est lu sur la machine (jamais un forfait supposé).
     func plan(_ id: ProviderID) -> String {
         if id != .antigravity, let p = state(id).usage?.plan { return p }
-        if let p = detectedPlans[id] { return p }
-        return prefs.plans[id] ?? id.defaultPlan
+        return detectedPlans[id] ?? ""
     }
 
     /// Début de la fenêtre hebdomadaire : remise à zéro moins 7 jours, sinon les 7 derniers jours.
@@ -293,10 +322,12 @@ final class UsageStore: ObservableObject {
         states[.antigravity] = .ok(AntigravityProvider.usage(from: antigravityGroups, selected: prefs.antigravityModel))
     }
 
-    /// Pourcentage affiché dans l'anneau selon le réglage.
+    /// Pourcentage affiché dans l'anneau selon le réglage. Une fenêtre épuisée l'emporte toujours :
+    /// semaine à 100 % et 5 h à 20 %, le service est bloqué, l'anneau montre 100 %.
     func ringPercent(_ id: ProviderID) -> Double? {
         guard let u = state(id).usage else { return nil }
         let s = u.short?.effectivePercent, l = u.long?.effectivePercent
+        if let m = [s, l].compactMap({ $0 }).max(), m >= 100 { return m }
         switch prefs.ringMetric {
         case .short: return s ?? l
         case .long: return l ?? s

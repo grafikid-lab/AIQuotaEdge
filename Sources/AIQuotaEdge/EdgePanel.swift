@@ -34,8 +34,9 @@ final class EdgePanelController {
     private var bag = Set<AnyCancellable>()
     private var leaveWork: DispatchWorkItem?
     private var retractWork: DispatchWorkItem?
-    /// Glisser vertical : point écran et haut du panneau au moment du clic.
-    private var dragStart: (mouseY: CGFloat, panelTop: CGFloat)?
+    /// Glisser le long du bord : position de la souris et du panneau au moment du clic
+    /// (y et haut du panneau sur un bord latéral, x et gauche du panneau en haut).
+    private var dragStart: (mouse: CGFloat, panel: CGFloat)?
     /// Vrai quand AIQuotaEdge a mis une main (ouverte ou fermée) comme curseur.
     private var handCursor = false
 
@@ -76,6 +77,7 @@ final class EdgePanelController {
         Publishers.MergeMany(
             prefs.$edge.map { _ in () }.eraseToAnyPublisher(),
             prefs.$verticalPosition.map { _ in () }.eraseToAnyPublisher(),
+            prefs.$horizontalPosition.map { _ in () }.eraseToAnyPublisher(),
             prefs.$scale.map { _ in () }.eraseToAnyPublisher(),
             prefs.$screenIndex.map { _ in () }.eraseToAnyPublisher(),
             prefs.$enabled.map { _ in () }.eraseToAnyPublisher(),
@@ -141,6 +143,16 @@ final class EdgePanelController {
         let L = layout
         let vf = screen.visibleFrame
         let full = screen.frame
+        if L.isTop {
+            // Sous la barre des menus ; si elle est masquée, sous l'encoche.
+            let top = min(vf.maxY, full.maxY - screen.safeAreaInsets.top)
+            let w = min(L.width, vf.width), h = min(L.height, top - vf.minY)
+            // horizontalPosition 0 = gauche, 1 = droite
+            let x = vf.minX + (vf.width - w) * prefs.horizontalPosition
+            panel.setFrame(NSRect(x: x, y: top - h, width: w, height: h), display: true)
+            if prefs.panelVisible { panel.orderFrontRegardless() }
+            return
+        }
         let h = min(L.height, vf.height)
         let free = vf.height - h
         // verticalPosition 0 = haut, 1 = bas
@@ -161,25 +173,35 @@ final class EdgePanelController {
         let m = NSEvent.mouseLocation
         switch type {
         case .leftMouseDown:
-            dragStart = isDragHandle(localMouse()) ? (m.y, panel.frame.maxY) : nil
+            let top = prefs.edge == .top
+            dragStart = isDragHandle(localMouse()) ? (top ? m.x : m.y, top ? panel.frame.minX : panel.frame.maxY) : nil
             if dragStart != nil { setHand(.closedHand) }
             return true
         case .leftMouseDragged:
             guard let start = dragStart else { return true }
             // Remis à chaque mouvement : l'app au premier plan peut réimposer sa flèche.
             setHand(.closedHand)
-            let dy = m.y - start.mouseY
+            let top = prefs.edge == .top
+            let dy = (top ? m.x : m.y) - start.mouse
             if !state.dragging {
                 guard abs(dy) >= dragThreshold else { return true }
                 state.dragging = true
                 state.hovered = nil
             }
             let vf = screen.visibleFrame
+            if top {
+                let w = panel.frame.width
+                let free = vf.width - w
+                guard free > 0 else { return false }
+                let left = min(max(start.panel + dy, vf.minX), vf.maxX - w)
+                prefs.horizontalPosition = Double((left - vf.minX) / free)
+                return false
+            }
             let h = panel.frame.height
             let free = vf.height - h
             guard free > 0 else { return false }
-            let top = min(max(start.panelTop + dy, vf.minY + h), vf.maxY)
-            prefs.verticalPosition = Double((vf.maxY - top) / free)
+            let panelTop = min(max(start.panel + dy, vf.minY + h), vf.maxY)
+            prefs.verticalPosition = Double((vf.maxY - panelTop) / free)
             return false
         case .leftMouseUp:
             let grabbed = dragStart != nil
@@ -239,8 +261,7 @@ final class EdgePanelController {
         let g = L.gearCenter
         if hypot(p.x - g.x, p.y - g.y) < L.gearD / 2 + 4 * L.s { return false }
         if L.sessions, hypot(p.x - L.sessCenter.x, p.y - L.sessCenter.y) < L.sessHitR { return false }
-        let edgeX = prefs.edge == .right ? L.width : 0
-        let distEdge = abs(p.x - edgeX)
+        let distEdge = L.edgeDistance(p)
         let inCol = L.column.contains(p) && distEdge <= L.colW
         let inLip = L.lipRect.contains(p) && distEdge < L.lipW + 6 * L.s
         return inCol || inLip
@@ -262,8 +283,7 @@ final class EdgePanelController {
         let pad = 6 * L.s
         let ids = prefs.activeProviders
 
-        let edgeX = prefs.edge == .right ? L.width : 0
-        let distEdge = abs(p.x - edgeX)
+        let distEdge = L.edgeDistance(p)
 
         var inside = false
         var row: Int?
@@ -271,7 +291,7 @@ final class EdgePanelController {
 
         if state.retracted {
             let lip = L.lipRect
-            inside = distEdge < 18 * L.s && p.y > lip.minY && p.y < lip.maxY
+            inside = distEdge < 18 * L.s && L.alongInside(lip, p)
         } else {
             let col = L.column.insetBy(dx: -pad, dy: -pad)
             let g = L.gearCenter
@@ -293,10 +313,7 @@ final class EdgePanelController {
             }
             inside = inCol || inGear || inBubble || overBadge || inList || (L.lipRect.contains(p) && distEdge < L.lipW + pad)
             if inCol && !inGear {
-                for i in ids.indices {
-                    let c = L.ringCenter(i)
-                    if abs(p.y - (c.y + 13 * L.s)) < L.rowH / 2 { row = i }
-                }
+                for i in ids.indices where L.inRow(i, p) { row = i }
             }
         }
 

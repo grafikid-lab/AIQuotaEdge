@@ -10,7 +10,7 @@ enum Snapshot {
         let prefs = Prefs.shared
         store.refresh(force: true)
         if prefs.showSessions { SessionStore.shared.refresh() }
-        for _ in 0..<480 where store.state(.antigravity) == .loading || store.state(.codex) == .loading || store.state(.copilot) == .loading || store.state(.cursor) == .loading || store.costs[.claude] == nil || store.costs[.codex] == nil || store.costs[.antigravity] == nil {
+        for _ in 0..<480 where store.state(.antigravity) == .loading || store.state(.codex) == .loading || store.state(.copilot) == .loading || store.state(.cursor) == .loading || store.state(.vibe) == .loading || store.costs[.claude] == nil || store.costs[.codex] == nil || store.costs[.antigravity] == nil {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -22,12 +22,19 @@ enum Snapshot {
             ("panel-antigravity", .antigravity, false, .right),
             ("panel-copilot", .copilot, false, .right),
             ("panel-cursor", .cursor, false, .right),
+            ("panel-vibe", .vibe, false, .right),
             ("panel-retracted", nil, true, .right),
             ("panel-left-claude", .claude, false, .left),
             ("panel-sessions", nil, false, .right),
             ("panel-left-sessions", nil, false, .left),
             ("panel-pinned-claude", .claude, false, .right),
             ("panel-expanded-sessions", nil, false, .right),
+            ("panel-top-rest", nil, false, .top),
+            ("panel-top-claude", .claude, false, .top),
+            ("panel-top-vibe", .vibe, false, .top),
+            ("panel-top-sessions", nil, false, .top),
+            ("panel-top-pinned-claude", .claude, false, .top),
+            ("panel-top-retracted", nil, true, .top),
         ]
         let savedPin = UserDefaults.standard.object(forKey: "sessionsPinned")
         defer { UserDefaults.standard.set(savedPin, forKey: "sessionsPinned") }
@@ -52,8 +59,9 @@ enum Snapshot {
                     .transaction { $0.animation = nil }
                     .frame(width: L.width, height: L.height)
                     .clipped()
+                    .padding(.top, edge == .top ? 24 : 0)
             }
-            .frame(width: L.width + 160, height: L.height)
+            .frame(width: L.width + (edge == .top ? 0 : 160), height: L.height + (edge == .top ? 84 : 0))
             write(view, to: "\(dir)/\(name).png")
         }
         prefs.edge = savedEdge
@@ -135,20 +143,30 @@ enum Snapshot {
             Updater.shared.check()
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
-        let w = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 500, height: 2000),
-                         styleMask: [.titled], backing: .buffered, defer: false)
-        w.appearance = NSAppearance(named: .darkAqua)
-        let host = NSHostingView(rootView: SettingsView(prefs: prefs, store: store))
-        w.contentView = host
-        w.orderFrontRegardless()
-        try? await Task.sleep(nanoseconds: 800_000_000)
-        host.layoutSubtreeIfNeeded()
-        if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-            host.cacheDisplay(in: host.bounds, to: rep)
-            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/settings.png"))
-            print("écrit \(dir)/settings.png")
+        // La vraie fenêtre, barre d'onglets comprise, sur deux onglets.
+        let sw = makeSettingsWindow(prefs: prefs, store: store)
+        sw.appearance = NSAppearance(named: .darkAqua)
+        sw.setFrameOrigin(NSPoint(x: -4000, y: -4000))
+        sw.orderFrontRegardless()
+        for i in [0, 4] {
+            (sw.contentViewController as? NSTabViewController)?.selectedTabViewItemIndex = i
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            if let frame = sw.contentView?.superview {
+                frame.layoutSubtreeIfNeeded()
+                if let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
+                    frame.cacheDisplay(in: frame.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/settings-window-\(i).png"))
+                    print("écrit \(dir)/settings-window-\(i).png")
+                }
+            }
         }
-        w.orderOut(nil)
+        sw.orderOut(nil)
+
+        // Chaque onglet à sa taille réelle, puis haut de 2000 pour voir tout le contenu.
+        for tab in SettingsTab.allCases {
+            await renderSettings(tab, prefs: prefs, store: store, to: "\(dir)/settings-\(tab.rawValue).png")
+            await renderSettings(tab, prefs: prefs, store: store, height: 2000, to: "\(dir)/settings-\(tab.rawValue)-full.png")
+        }
 
         if ProcessInfo.processInfo.environment["AIQUOTAEDGE_SNAPSHOT_REEL"] != nil {
             await reel(to: "\(dir)/reel")
@@ -188,7 +206,7 @@ enum Snapshot {
         prefs.pinnedSessions = []
         for (id, s) in Promo.states { store.overrideForSnapshot(id, s) }
         // Cursor n'enregistre pas ses limites sur le Mac : l'app montre un anneau vide, comme ici.
-        store.overrideForSnapshot(.cursor, .unavailable("Limites non lisibles : Cursor ne les enregistre pas sur ce Mac."))
+        store.overrideForSnapshot(.cursor, .noLimits("Limites non lisibles : Cursor ne les enregistre pas sur ce Mac."))
 
         // Sessions d'exemple : une par logiciel en tête, puis des plus anciennes pour l'accordéon.
         // Six logiciels : à sept, les pastilles du filtre ne tiennent plus dans la largeur de la liste.
@@ -303,21 +321,28 @@ enum Snapshot {
         for (name, only, hours) in [("set-12h", false, 12), ("set-2h", false, 2), ("set-3j", false, 72), ("set-active", true, 72)] {
             prefs.sessionsActiveOnly = only
             prefs.sessionWindowHours = hours
-            let w = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 500, height: 2000),
-                             styleMask: [.titled], backing: .buffered, defer: false)
-            w.appearance = NSAppearance(named: .darkAqua)
-            let host = NSHostingView(rootView: SettingsView(prefs: prefs, store: store))
-            w.contentView = host
-            w.orderFrontRegardless()
-            try? await Task.sleep(nanoseconds: 800_000_000)
-            host.layoutSubtreeIfNeeded()
-            if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-                host.cacheDisplay(in: host.bounds, to: rep)
-                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
-                print("écrit \(dir)/\(name).png")
-            }
-            w.orderOut(nil)
+            await renderSettings(.sessions, prefs: prefs, store: store, to: "\(dir)/\(name).png")
         }
+    }
+
+    /// Les contrôles AppKit du Form ne passent pas par ImageRenderer : vraie fenêtre hors écran.
+    private static func renderSettings(_ tab: SettingsTab, prefs: Prefs, store: UsageStore,
+                                       height: CGFloat? = nil, to path: String) async {
+        let h = height ?? tab.height
+        let w = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 500, height: h),
+                         styleMask: [.titled], backing: .buffered, defer: false)
+        w.appearance = NSAppearance(named: .darkAqua)
+        let host = NSHostingView(rootView: tab.view(prefs: prefs, store: store, height: h))
+        w.contentView = host
+        w.orderFrontRegardless()
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        host.layoutSubtreeIfNeeded()
+        if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            print("écrit \(path)")
+        }
+        w.orderOut(nil)
     }
 
     private static func write<V: View>(_ v: V, to path: String, scheme: ColorScheme = .dark, px: CGFloat = 2) {

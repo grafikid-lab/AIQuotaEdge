@@ -98,6 +98,27 @@ extension Fmt {
         f.maximumFractionDigits = v < 100 ? 2 : 0
         return "\(f.string(from: NSNumber(value: v)) ?? "0")\(nbsp)$"
     }
+
+    /// Montant court, sous un anneau : « 12 $ », « 1,2 k$ ».
+    static func compactDollars(_ v: Double) -> String {
+        if v >= 1000 { return short(v / 1000) + "\(nbsp)k$" }
+        return "\(Int(v.rounded()))\(nbsp)$"
+    }
+
+    /// Nombre de tokens court : « 850 », « 199 k », « 1,2 M ».
+    static func tokens(_ n: Int) -> String {
+        let v = Double(n)
+        if v >= 1_000_000 { return short(v / 1_000_000) + "\(nbsp)M" }
+        if v >= 1000 { return "\(Int((v / 1000).rounded()))\(nbsp)k" }
+        return "\(n)"
+    }
+
+    private static func short(_ v: Double) -> String {
+        let f = NumberFormatter()
+        f.locale = Locale(identifier: "fr_FR")
+        f.maximumFractionDigits = v < 10 ? 1 : 0
+        return f.string(from: NSNumber(value: v)) ?? "0"
+    }
 }
 
 // MARK: - Codex

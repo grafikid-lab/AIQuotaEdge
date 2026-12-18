@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 enum ProviderID: String, CaseIterable, Identifiable, Codable {
-    case codex, claude, antigravity, copilot, cursor
+    case codex, claude, antigravity, copilot, cursor, vibe
     var id: String { rawValue }
 
     var name: String {
@@ -12,6 +12,7 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
         case .antigravity: return "Antigravity"
         case .copilot: return "Copilot"
         case .cursor: return "Cursor"
+        case .vibe: return "Vibe"
         }
     }
 
@@ -21,7 +22,7 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
         case .claude: return "Max"
         case .antigravity: return "Pro"
         // lus sur la machine (gh, Cursor) : rien à supposer par défaut
-        case .copilot, .cursor: return ""
+        case .copilot, .cursor, .vibe: return ""
         }
     }
 
@@ -32,6 +33,7 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
         case .antigravity: return "#4285F4"    // bleu dominant du logo ; dégradé par défaut
         case .copilot: return "#3FB950"        // vert GitHub (logo noir et blanc)
         case .cursor: return "#F2F2F2"         // logo noir : blanc sur l'encre
+        case .vibe: return "#FA520F"           // orange Mistral
         }
     }
 
@@ -52,6 +54,7 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
         case .antigravity: return "/Applications/Antigravity.app"
         case .copilot: return "https://github.com/settings/copilot"
         case .cursor: return "/Applications/Cursor.app"
+        case .vibe: return "/Applications/Vibe.app"
         }
     }
 
@@ -62,11 +65,12 @@ enum ProviderID: String, CaseIterable, Identifiable, Codable {
         case .antigravity: return "agy usage --json (CLI Antigravity) ; coût lu dans ~/.gemini/antigravity*/conversations"
         case .copilot: return "gh api /copilot_internal/user (compte GitHub connecté à gh)"
         case .cursor: return "Forfait lu dans Cursor (state.vscdb) ; coût lu dans ~/.cursor/projects (réponses qui notent leurs tokens)"
+        case .vibe: return "Forfait et tokens lus dans ~/.vibe (budget non lisible sur le Mac)"
         }
     }
 
     /// Services dont AIQuotaEdge estime le coût en équivalent API.
-    var hasCostEstimate: Bool { self != .copilot }
+    var hasCostEstimate: Bool { self != .copilot && self != .vibe }
 }
 
 /// Une fenêtre de quota : 5 h, 7 jours, ou le quota d'un modèle.
@@ -90,16 +94,34 @@ struct Usage: Equatable {
     var long: QuotaWindow?
     var plan: String?
     var measuredAt: Date?
+
+    /// Range deux fenêtres par durée : une fenêtre d'au moins 7 jours est la longue, même seule
+    /// (Codex Pro n'a que la fenêtre hebdomadaire, renvoyée en « primary »).
+    static func arranged(_ a: QuotaWindow?, minutesA: Int?, _ b: QuotaWindow?, minutesB: Int?)
+        -> (short: QuotaWindow?, long: QuotaWindow?) {
+        let week = 7 * 1440
+        if b == nil, let a, let m = minutesA, m >= week { return (nil, a) }
+        if a == nil, let b, let m = minutesB, m < week { return (b, nil) }
+        return (a, b)
+    }
 }
 
 enum ProviderState: Equatable {
     case loading
     case ok(Usage)
+    /// Le service marche, mais aucun pourcentage n'est lisible (clé API, Cursor, Vibe) :
+    /// l'anneau montre la consommation de la semaine à la place.
+    case noLimits(String)
     case unavailable(String)
 
     var usage: Usage? {
         if case .ok(let u) = self { return u }
         return nil
+    }
+
+    var isNoLimits: Bool {
+        if case .noLimits = self { return true }
+        return false
     }
 }
 
@@ -116,9 +138,15 @@ enum RingMetric: String, CaseIterable, Identifiable {
 }
 
 enum DockEdge: String, CaseIterable, Identifiable {
-    case right, left
+    case right, left, top
     var id: String { rawValue }
-    var label: String { self == .right ? "Droite" : "Gauche" }
+    var label: String {
+        switch self {
+        case .right: return "Droite"
+        case .left: return "Gauche"
+        case .top: return "Haut"
+        }
+    }
 }
 
 extension Color {

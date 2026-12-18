@@ -64,6 +64,7 @@ enum HostLook {
         case SessionHost.chatGPTApp.id: return p.color(.codex)
         case SessionHost.claudeApp.id: return p.color(.claude)
         case SessionHost.antigravityEditor.id: return p.color(.antigravity)
+        case SessionHost.vibeApp.id: return p.color(.vibe)
         case "air": return Color(hex: "#B345F1")
         case "herdr": return Color(hex: "#2F9E7A")
         default: return Color(.sRGB, red: 0.30, green: 0.30, blue: 0.33)
@@ -81,6 +82,7 @@ struct HostGlyph: View {
         case SessionHost.chatGPTApp.id: ProviderMark(id: .codex, lineWidth: max(1, size / 11)).frame(width: size, height: size)
         case SessionHost.claudeApp.id: ProviderMark(id: .claude, lineWidth: max(1, size / 11)).frame(width: size, height: size)
         case SessionHost.antigravityEditor.id: ProviderMark(id: .antigravity, lineWidth: max(1, size / 11)).frame(width: size, height: size)
+        case SessionHost.vibeApp.id: ProviderMark(id: .vibe).frame(width: size, height: size)
         default: symbol
         }
     }

@@ -2,12 +2,82 @@ import SwiftUI
 import ServiceManagement
 import UniformTypeIdentifiers
 
-struct SettingsView: View {
+/// Onglets de la fenêtre des réglages, dans l'ordre de la barre d'outils.
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case services, open, sessions, panel, general
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .services: "Services"
+        case .open: "Ouvrir"
+        case .sessions: "Sessions"
+        case .panel: "Panneau"
+        case .general: "Général"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .services: "gauge.medium"
+        case .open: "arrow.up.forward.app"
+        case .sessions: "list.bullet.rectangle"
+        case .panel: "rectangle.righthalf.inset.filled"
+        case .general: "gearshape"
+        }
+    }
+
+    /// Hauteur de l'onglet ; au-delà, son contenu défile.
+    var height: CGFloat {
+        switch self {
+        case .services: 620
+        case .open: 340
+        case .sessions: 640
+        case .panel: 350
+        case .general: 590
+        }
+    }
+
+    @MainActor @ViewBuilder
+    func view(prefs: Prefs, store: UsageStore, height: CGFloat? = nil) -> some View {
+        Group {
+            switch self {
+            case .services: ServicesSettings(prefs: prefs, store: store)
+            case .open: OpenSettings(prefs: prefs)
+            case .sessions: SessionsSettings(prefs: prefs)
+            case .panel: PanelSettings(prefs: prefs)
+            case .general: GeneralSettings(prefs: prefs, store: store)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 500, height: height ?? self.height)
+    }
+}
+
+/// Fenêtre des réglages : barre d'outils à onglets, icône au-dessus du nom.
+@MainActor
+func makeSettingsWindow(prefs: Prefs, store: UsageStore) -> NSWindow {
+    let tabs = NSTabViewController()
+    tabs.tabStyle = .toolbar
+    for tab in SettingsTab.allCases {
+        let hc = NSHostingController(rootView: tab.view(prefs: prefs, store: store))
+        hc.sizingOptions = [.preferredContentSize]
+        hc.title = tab.label   // le titre de la fenêtre suit l'onglet
+        let item = NSTabViewItem(viewController: hc)
+        item.label = tab.label
+        item.image = NSImage(systemSymbolName: tab.symbol, accessibilityDescription: tab.label)
+        tabs.addTabViewItem(item)
+    }
+    let w = NSWindow(contentViewController: tabs)
+    w.styleMask = [.titled, .closable, .miniaturizable]
+    w.toolbarStyle = .preference
+    w.isReleasedWhenClosed = false
+    return w
+}
+
+private struct ServicesSettings: View {
     @ObservedObject var prefs: Prefs
     @ObservedObject var store: UsageStore
-    @ObservedObject var login = LoginItem.shared
-    @ObservedObject var updater = Updater.shared
-    @ObservedObject var prices = PriceList.shared
 
     var body: some View {
         Form {
@@ -24,6 +94,24 @@ struct SettingsView: View {
                 .disabled(store.antigravityGroups.isEmpty)
             }
 
+            Section("Anneau") {
+                Picker("L'anneau montre", selection: $prefs.ringMetric) {
+                    ForEach(RingMetric.allCases) { Text($0.label).tag($0) }
+                }
+                Text("La bulle affiche toujours les deux fenêtres, leur remise à zéro et le coût de la semaine en équivalent API (tokens lus en local, tarifs publics ; ton forfait ne facture pas ce montant).")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+        }
+    }
+}
+
+private struct OpenSettings: View {
+    @ObservedObject var prefs: Prefs
+
+    var body: some View {
+        Form {
             Section {
                 ForEach(ProviderID.allCases) { id in
                     LabeledContent(id.name) {
@@ -50,15 +138,15 @@ struct SettingsView: View {
                 Text("Un clic sur le nom du service dans la bulle ouvre cette application.")
             }
 
-            Section("Anneau") {
-                Picker("L'anneau montre", selection: $prefs.ringMetric) {
-                    ForEach(RingMetric.allCases) { Text($0.label).tag($0) }
-                }
-                Text("La bulle affiche toujours les deux fenêtres, leur remise à zéro et le coût de la semaine en équivalent API (tokens lus en local, tarifs publics ; ton forfait ne facture pas ce montant).")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
+        }
+    }
+}
 
+private struct SessionsSettings: View {
+    @ObservedObject var prefs: Prefs
+
+    var body: some View {
+        Form {
             Section("Sessions") {
                 Toggle(isOn: $prefs.showSessions) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -128,10 +216,19 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Position") {
+        }
+    }
+}
+
+private struct PanelSettings: View {
+    @ObservedObject var prefs: Prefs
+
+    var body: some View {
+        Form {
+            Section("Emplacement") {
                 Picker("Bord", selection: $prefs.edge) {
                     // Dans l'ordre de l'écran : Gauche à gauche, Droite à droite.
-                    ForEach([DockEdge.left, .right]) { Text($0.label).tag($0) }
+                    ForEach([DockEdge.left, .top, .right]) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 if NSScreen.screens.count > 1 {
@@ -141,11 +238,21 @@ struct SettingsView: View {
                         }
                     }
                 }
-                LabeledContent("Hauteur") {
-                    HStack {
-                        Image(systemName: "arrow.up.to.line").foregroundStyle(.secondary)
-                        Slider(value: $prefs.verticalPosition, in: 0...1)
-                        Image(systemName: "arrow.down.to.line").foregroundStyle(.secondary)
+                if prefs.edge == .top {
+                    LabeledContent("Position") {
+                        HStack {
+                            Image(systemName: "arrow.left.to.line").foregroundStyle(.secondary)
+                            Slider(value: $prefs.horizontalPosition, in: 0...1)
+                            Image(systemName: "arrow.right.to.line").foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    LabeledContent("Hauteur") {
+                        HStack {
+                            Image(systemName: "arrow.up.to.line").foregroundStyle(.secondary)
+                            Slider(value: $prefs.verticalPosition, in: 0...1)
+                            Image(systemName: "arrow.down.to.line").foregroundStyle(.secondary)
+                        }
                     }
                 }
                 LabeledContent("Taille") {
@@ -157,10 +264,26 @@ struct SettingsView: View {
                             .frame(width: 48, alignment: .trailing)
                     }
                 }
-                Toggle("Rentrer dans le bord quand la souris s'éloigne", isOn: $prefs.autoRetract)
-                Toggle("Afficher le panneau", isOn: $prefs.panelVisible)
             }
 
+            Section("Affichage") {
+                Toggle("Afficher le panneau", isOn: $prefs.panelVisible)
+                Toggle("Rentrer dans le bord quand la souris s'éloigne", isOn: $prefs.autoRetract)
+            }
+
+        }
+    }
+}
+
+private struct GeneralSettings: View {
+    @ObservedObject var prefs: Prefs
+    @ObservedObject var store: UsageStore
+    @ObservedObject var login = LoginItem.shared
+    @ObservedObject var updater = Updater.shared
+    @ObservedObject var prices = PriceList.shared
+
+    var body: some View {
+        Form {
             Section("Actualisation") {
                 Picker("Lire les quotas", selection: $prefs.refreshSeconds) {
                     Text("Toutes les 30 s").tag(30.0)
@@ -213,9 +336,6 @@ struct SettingsView: View {
                 }
             }
         }
-        .formStyle(.grouped)
-        .frame(width: 500)
-        .frame(minHeight: 560)
     }
 }
 
@@ -270,10 +390,12 @@ private struct ProviderRow: View {
         HStack(alignment: .center, spacing: 12) {
             ZStack {
                 Circle().fill(panelInk)
-                Circle().trim(from: 0, to: max(0.02, (store.ringPercent(id) ?? 0) / 100))
-                    .stroke(prefs.ringStyle(id, fraction: (store.ringPercent(id) ?? 0) / 100),
-                            style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                let unlimited = store.state(id).isNoLimits
+                let f = unlimited ? 1 : (store.ringPercent(id) ?? 0) / 100
+                Circle().trim(from: 0, to: max(0.02, f))
+                    .stroke(prefs.ringStyle(id, fraction: f), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                     .rotationEffect(.degrees(-90))
+                    .opacity(unlimited ? 0.6 : 1)
                     .padding(2)
                 ProviderMark(id: id, lineWidth: 1.6).padding(9)
             }
@@ -315,6 +437,8 @@ private struct ProviderRow: View {
             Text("Lecture…")
         case .unavailable(let why):
             Label(why, systemImage: "exclamationmark.triangle").labelStyle(.titleAndIcon)
+        case .noLimits(let why):
+            Label(why, systemImage: "infinity").labelStyle(.titleAndIcon)
         case .ok(let u):
             let parts = [u.short, u.long].compactMap { $0 }.map { "\($0.label) \(Fmt.percent($0.effectivePercent))" }
             let age = u.measuredAt.map { " · mesuré \(Fmt.age(of: $0))" } ?? ""

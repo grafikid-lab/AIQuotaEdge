@@ -46,7 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Diagnostic : liste les sessions vues par la pastille.
             Task.detached {
                 let t0 = Date()
-                let all = SessionScanner.scan(tools: [.claude, .codex, .antigravity])
+                let all = SessionScanner.scan(tools: [.claude, .codex, .antigravity, .vibe])
                 let label: [AgentSession.Phase: String] = [.waiting: "t'attend", .working: "travaille", .idle: "inactive"]
                 for s in all {
                     print("\(label[s.phase] ?? "?") · \(s.tool.name) · \(s.name.prefix(40)) · \(SessionScanner.folderName(s.folder) ?? "-") · \(s.host.label) · \(Fmt.age(of: s.since))\(s.asks.map { " · " + $0 } ?? "") · \(SessionScanner.describe(s.action))")
@@ -128,13 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func openSettings() {
         if settingsWindow == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 640),
-                             styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                             backing: .buffered, defer: false)
-            w.title = "Réglages d'AI Quota Edge"
-            w.isReleasedWhenClosed = false
-            w.contentView = NSHostingView(rootView: SettingsView(prefs: .shared, store: .shared))
-            w.setContentSize(NSSize(width: 500, height: 640))
+            let w = makeSettingsWindow(prefs: .shared, store: .shared)
             w.center()
             settingsWindow = w
         }

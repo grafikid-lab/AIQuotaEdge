@@ -198,6 +198,8 @@ enum CodexLive {
             if let e = m["error"] as? [String: Any] {
                 let text = (e["message"] as? String ?? "").lowercased()
                 if text.contains("method not found") || text.contains("unknown variant") { return .failure(.outdated) }
+                // Connexion par clé API : Codex n'a pas de limites de forfait à donner.
+                if text.contains("authentication required to read rate limits") { return .failure(.noPlan) }
                 if text.contains("auth") || text.contains("login") || text.contains("logged") { return .failure(.signIn) }
                 return .failure(.unreachable)
             }
@@ -215,14 +217,15 @@ enum CodexLive {
     static func parse(_ r: [String: Any]) -> Result<Usage, LiveLimits.Failure> {
         let snap = (r["rateLimitsByLimitId"] as? [String: Any])?["codex"] as? [String: Any] ?? r["rateLimits"] as? [String: Any]
         guard let snap else { return .failure(.signIn) }
-        func window(_ key: String, _ fallback: String) -> QuotaWindow? {
-            guard let w = snap[key] as? [String: Any], let p = (w["usedPercent"] as? NSNumber)?.doubleValue else { return nil }
+        func window(_ key: String, _ fallback: String) -> (QuotaWindow?, Int?) {
+            guard let w = snap[key] as? [String: Any], let p = (w["usedPercent"] as? NSNumber)?.doubleValue else { return (nil, nil) }
             let minutes = (w["windowDurationMins"] as? NSNumber)?.intValue
             let reset = (w["resetsAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
-            return QuotaWindow(label: minutes.map(CodexProvider.windowLabel) ?? fallback,
-                               usedPercent: min(100, max(0, p)), resetsAt: reset)
+            return (QuotaWindow(label: minutes.map(CodexProvider.windowLabel) ?? fallback,
+                                usedPercent: min(100, max(0, p)), resetsAt: reset), minutes)
         }
-        let short = window("primary", "5 h"), long = window("secondary", "7 j")
+        let (p, pm) = window("primary", "5 h"), (s, sm) = window("secondary", "7 j")
+        let (short, long) = Usage.arranged(p, minutesA: pm, s, minutesB: sm)
         guard short != nil || long != nil else { return .failure(.noPlan) }
         let plan = (snap["planType"] as? String).map { $0.prefix(1).uppercased() + $0.dropFirst() }
         return .success(Usage(short: short, long: long, plan: plan, measuredAt: Date()))

@@ -476,6 +476,11 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
             case .loading: text = "…"
             case .unavailable: text = "\u{2014}"
             case .ok: text = pct.map(Fmt.percent) ?? "\u{2014}"
+            case .noLimits:
+                // Comme le panneau : consommation de la semaine, coût sinon tokens.
+                if let c = store.costs[id], c.dollars > 0 { text = "\u{2248}" + Fmt.compactDollars(c.dollars) }
+                else if let t = store.tokens[id] { text = Fmt.tokens(t.tokens) }
+                else { text = "\u{2014}" }
             }
             return PHLabelItem(id: id, label: text, available: st.usage != nil)
         }
