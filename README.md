@@ -6,7 +6,7 @@ Panneau natif macOS, collé au bord de l'écran (gauche, droite, ou en barre sou
 
 ![Démonstration d'AI Quota Edge](docs/promo.gif)
 
-Vidéos en haute définition (MP4) : [la présentation](docs/video/promo.mp4) (28 s) · [les quotas](docs/video/quotas.mp4) (40 s) · [les sessions](docs/video/sessions.mp4) (38 s)
+Vidéos en haute définition (MP4) : [la présentation](docs/video/promo.mp4) (30 s) · [les quotas](docs/video/quotas.mp4) (50 s) · [les sessions](docs/video/sessions.mp4) (42 s)
 
 <p>
 <img src="docs/panel-top.png" width="560" alt="Le panneau en barre sous la barre des menus, bulle de Claude Code ouverte">
