@@ -360,7 +360,13 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
             retracted: retracted
         )
         let seed = UInt64.random(in: 1...UInt64.max)
-        let sim = PHSimulation(geometry: geometry, providers: providers, seed: seed, still: false)
+        let sim = PHSimulation(
+            geometry: geometry,
+            providers: providers,
+            seed: seed,
+            still: false,
+            glitchesEnabled: !Motion.reduced
+        )
         sim.melt()
 
         self.edge = edge

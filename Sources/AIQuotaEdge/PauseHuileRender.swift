@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 import Metal
@@ -127,6 +128,106 @@ fragment float4 koi_fragment(KoiOut in [[stage_in]], texture2d<float> tex [[text
   constexpr sampler s(filter::linear, mip_filter::linear, address::clamp_to_edge);
   if (look.y > 0.5) return float4(0.0, 0.0, 0.0, 0.42 * look.x * max(1.0 - length(in.uv), 0.0));
   return tex.sample(s, in.uv) * look.x;
+}
+// Glitch ASCII des koïs (phase C5) : bandes décalées, caractères vert d'eau sur la grille de l'écran et barres cyan
+struct GlitchParams {
+  float4 box;     // x0, y0, bw, bh (pt)
+  int4 grid;      // cols, rows, phase (1 entrée, 2 ASCII, 3 sortie), réservé
+  float4 fx;      // asc, shake, grow, ppp
+  int4 timing;    // step (floor 20 t), tick (floor 12 t), jitTick (floor 8 t), graine
+};
+static float glHash(int a, int b, int c) {
+  uint h = uint(a) * 374761393u + uint(b) * 668265263u + uint(c) * 1274126177u;
+  h = (h ^ (h >> 13u)) * 1274126177u;
+  return float(h ^ (h >> 16u)) * (1.0 / 4294967296.0);
+}
+fragment float4 glitch_fragment(KoiOut in [[stage_in]],
+                                texture2d<float> koiTex [[texture(0)]],
+                                texture2d<float> atlasTex [[texture(1)]],
+                                constant GlitchParams &G [[buffer(0)]]) {
+  constexpr sampler sLin(filter::linear, address::clamp_to_edge);
+  float bw = G.box.z, bh = G.box.w;
+  float2 loc = in.uv * float2(bw, bh);
+  int r = clamp(int(floor(loc.y / 8.0)), 0, G.grid.y - 1);
+  int gy = int(round(G.box.y / 8.0)) + r;
+  int step = G.timing.x;
+  int tick = G.timing.y;
+  int jitTick = G.timing.z;
+  int sd = G.timing.w;
+  float4 out = float4(0.0);
+
+  if (glHash(gy, step, sd) >= G.fx.x) {
+    // Bande de l'illustration décalée horizontalement
+    float off = (glHash(gy, step, sd + 7) - 0.5) * 36.0 * G.fx.y;
+    float sx = loc.x - off;
+    if (sx >= 0.0 && sx < bw) {
+      out = koiTex.sample(sLin, float2(sx / bw, loc.y / bh));
+    }
+  } else {
+    // Ligne de caractères ; saut occasionnel d'une case (± 5 pt)
+    float jit = glHash(gy, jitTick, sd + 3) < 0.04
+      ? 5.0 * (glHash(gy, step, 9) < 0.5 ? -1.0 : 1.0)
+      : 0.0;
+    float jx = loc.x - jit;
+    if (jx >= 0.0 && jx < bw) {
+      int c = int(floor(jx / 5.0));
+      if (c >= 0 && c < G.grid.x) {
+        const float2 samples[4] = {
+          float2(0.3, 0.3), float2(0.7, 0.3),
+          float2(0.3, 0.7), float2(0.7, 0.7)
+        };
+        float4 best = float4(0.0);
+        for (int si = 0; si < 4; si++) {
+          float2 suv = float2((float(c) + samples[si].x) * 5.0 / bw,
+                              (float(r) + samples[si].y) * 8.0 / bh);
+          float4 sp = koiTex.sample(sLin, suv);
+          if (sp.a > best.a) best = sp;
+        }
+        if (best.a >= 0.2) {
+          int gx = int(round(G.box.x / 5.0)) + c;
+          float h = glHash(gx, gy, tick + sd);
+          if (h >= 0.05) {
+            float3 rgb = clamp(best.rgb / max(best.a, 1e-4), 0.0, 1.0);
+            float lum = 0.3 * rgb.r + 0.59 * rgb.g + 0.11 * rgb.b;
+            int baseIdx, setLen;
+            if (lum > 0.7) { baseIdx = 0; setLen = 8; }
+            else if (lum > 0.4) { baseIdx = 8; setLen = 12; }
+            else { baseIdx = 20; setLen = 8; }
+            int chOffset = min(int(floor(glHash(gx, gy, tick * 3 + sd) * float(setLen))), setLen - 1);
+            int chIdx = baseIdx + chOffset;
+            float cellU = (jx - float(c) * 5.0) / 5.0;
+            float cellV = (loc.y - float(r) * 8.0) / 8.0;
+            float cellW = max(5.0 * G.fx.w, 1.0);
+            float padU = 0.5 / cellW;
+            float atlasU = (float(chIdx) + clamp(cellU, padU, 1.0 - padU)) / 28.0;
+            float cov = atlasTex.sample(sLin, float2(atlasU, clamp(cellV, 0.0, 1.0))).r;
+            float tMix = h > 0.85 ? 1.0 : 0.3;
+            float3 mint = float3(175.0, 240.0, 215.0) / 255.0;
+            float3 col = mix(mint, rgb, tMix);
+            float alpha = best.a * G.fx.z * cov;
+            out = float4(col * alpha, alpha);
+          }
+        }
+      }
+    }
+  }
+
+  // Barres cyan ou blanc bleuté par-dessus les bandes et les caractères
+  int phase = G.grid.z;
+  int nb = (phase == 2) ? (glHash(step, 1, sd) < 0.08 ? 1 : 0) : (2 + int(floor(3.0 * G.fx.y)));
+  for (int k = 0; k < nb; k++) {
+    float bx = glHash(k, step, sd + 13) * bw * 0.7;
+    float by = glHash(k, step, sd + 11) * bh;
+    float w = 12.0 + glHash(k, step, sd + 17) * 46.0;
+    float h = 2.0 + glHash(k, step, sd + 19) * 4.0;
+    if (loc.x >= bx && loc.x < bx + w && loc.y >= by && loc.y < by + h) {
+      bool isCyan = glHash(k, step, sd + 23) < 0.7;
+      float3 bCol = isCyan ? float3(70.0, 215.0, 225.0) / 255.0 : float3(235.0, 250.0, 255.0) / 255.0;
+      float bA = isCyan ? 0.85 : 0.80;
+      out = float4(bCol * bA, bA) + out * (1.0 - bA);
+    }
+  }
+  return out;
 }
 """
 }
@@ -421,16 +522,40 @@ struct PHKoiTextureSet {
     let droite: MTLTexture
 }
 
+/// Paramètres du fragment shader glitch_fragment (alignés sur GlitchParams).
+struct PHGlitchParams {
+    var box: SIMD4<Float>
+    var grid: SIMD4<Int32>
+    var fx: SIMD4<Float>
+    var timing: SIMD4<Int32>
+}
+
+/// Grille écran d'un koï en glitch (carré de côté 1.25 Lk arrondi aux cases de 5 x 8 pt).
+struct PHGlitchGrid {
+    let x0: Float
+    let y0: Float
+    let cols: Int
+    let rows: Int
+    let bw: Float
+    let bh: Float
+
+    var rect: CGRect {
+        CGRect(x: CGFloat(x0), y: CGFloat(y0), width: CGFloat(bw), height: CGFloat(bh))
+    }
+}
+
 /// Compile le shader Metal à l'exécution et encode le rendu de l'encre et des koïs dans la même passe.
 final class PHRenderer {
     static let maxBlobs = 64
     private static let koiSections = 24
+    private static let glitchChars = "@#%0B8&$01()[]{}<>?5+=:;*-~."
     private static let sRGB: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     let device: MTLDevice
     let fullPipeline: MTLRenderPipelineState
     let tilePipeline: MTLRenderPipelineState
     let koiPipeline: MTLRenderPipelineState
+    let glitchPipeline: MTLRenderPipelineState?
     let tiles: PHTiles
 
     /// Rendu en tuiles actif par défaut ; AIQUOTAEDGE_PAUSE_TILES=0 force le plein écran.
@@ -440,8 +565,12 @@ final class PHRenderer {
     private var wobBytes = [Float](repeating: 0, count: maxBlobs)
 
     private var koiTextures: [ProviderID: PHKoiTextureSet] = [:]
+    private var glitchTextures: [ProviderID: MTLTexture] = [:]
+    private var glyphAtlas: MTLTexture?
+    private var glyphAtlasPPP: CGFloat = 0
     private var koiBodyVerts = [PHKoiVert](repeating: PHKoiVert(pos: .zero, uv: .zero), count: (koiSections + 1) * 2)
     private var koiShadowVerts = [PHKoiVert](repeating: PHKoiVert(pos: .zero, uv: .zero), count: 4)
+    private var glitchQuadVerts = [PHKoiVert](repeating: PHKoiVert(pos: .zero, uv: .zero), count: 4)
 
     init?(device: MTLDevice) {
         self.device = device
@@ -487,6 +616,29 @@ final class PHRenderer {
             self.fullPipeline = try device.makeRenderPipelineState(descriptor: fullDesc)
             self.tilePipeline = try device.makeRenderPipelineState(descriptor: tileDesc)
             self.koiPipeline = try device.makeRenderPipelineState(descriptor: koiDesc)
+
+            if let glitchF = library.makeFunction(name: "glitch_fragment") {
+                let glitchDesc = MTLRenderPipelineDescriptor()
+                glitchDesc.vertexFunction = koiV
+                glitchDesc.fragmentFunction = glitchF
+                glitchDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+                glitchDesc.colorAttachments[0].isBlendingEnabled = true
+                glitchDesc.colorAttachments[0].rgbBlendOperation = .add
+                glitchDesc.colorAttachments[0].alphaBlendOperation = .add
+                glitchDesc.colorAttachments[0].sourceRGBBlendFactor = .one
+                glitchDesc.colorAttachments[0].sourceAlphaBlendFactor = .one
+                glitchDesc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+                glitchDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+                do {
+                    self.glitchPipeline = try device.makeRenderPipelineState(descriptor: glitchDesc)
+                } catch {
+                    Self.writeShaderError("glitch : \(error.localizedDescription)")
+                    self.glitchPipeline = nil
+                }
+            } else {
+                Self.writeShaderError("fonction glitch_fragment introuvable")
+                self.glitchPipeline = nil
+            }
         } catch {
             Self.writeShaderError(error.localizedDescription)
             return nil
@@ -525,9 +677,12 @@ final class PHRenderer {
         }
     }
 
-    /// Libère les textures des koïs en fin de pause.
+    /// Libère les textures des koïs, les textures hors écran du glitch et l'atlas en fin de pause.
     func releaseKoiTextures() {
         koiTextures.removeAll()
+        glitchTextures.removeAll()
+        glyphAtlas = nil
+        glyphAtlasPPP = 0
     }
 
     /// Indique si le corps illustré du koï est disponible pour ce service.
@@ -597,7 +752,35 @@ final class PHRenderer {
         return uploaded ? tex : nil
     }
 
-    /// Encode une passe de rendu (encre en tuiles ou plein écran, puis koïs) pour l'état courant.
+    /// Calcule le carré calé sur la grille de l'écran (cases de 5 x 8 pt) autour d'un koï en glitch.
+    static func glitchGrid(for f: PHFish, layout: EdgeLayout) -> PHGlitchGrid {
+        let Lk = Float(2.6 * layout.ringD)
+        let S = 1.25 * Lk
+        let cw: Float = 5.0
+        let ch: Float = 8.0
+        let x0 = floor((Float(f.p.x) - S * 0.5) / cw) * cw
+        let y0 = floor((Float(f.p.y) - S * 0.5) / ch) * ch
+        let cols = Int(ceil(S / cw)) + 1
+        let rows = Int(ceil(S / ch)) + 1
+        return PHGlitchGrid(
+            x0: x0,
+            y0: y0,
+            cols: cols,
+            rows: rows,
+            bw: Float(cols) * cw,
+            bh: Float(rows) * ch
+        )
+    }
+
+    private struct PreparedGlitch {
+        let texture: MTLTexture
+        let atlas: MTLTexture
+        let grid: PHGlitchGrid
+        let phase: Int
+        let u: Float
+    }
+
+    /// Encode les passes hors écran des koïs en glitch puis la passe principale (encre et koïs).
     func encode(
         pass: MTLRenderPassDescriptor,
         commandBuffer: MTLCommandBuffer,
@@ -605,6 +788,13 @@ final class PHRenderer {
         pixelsPerPoint: CGFloat,
         useTiles overrideTiles: Bool? = nil
     ) {
+        // Passes hors écran des koïs en glitch avant d'ouvrir la passe principale.
+        let preparedGlitches = prepareGlitches(
+            commandBuffer: commandBuffer,
+            sim: sim,
+            pixelsPerPoint: pixelsPerPoint
+        )
+
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
 
         let count = min(sim.blobs.count, Self.maxBlobs)
@@ -672,9 +862,206 @@ final class PHRenderer {
             }
         }
 
-        // Koïs dessinés dans la même passe après l'huile (ombre puis corps pour chaque poisson).
-        encodeKois(encoder: encoder, sim: sim, screenPt: &screenPt)
+        // Koïs dessinés dans la même passe après l'huile (ombre puis corps, ou glitch ASCII).
+        encodeKois(
+            encoder: encoder,
+            sim: sim,
+            screenPt: &screenPt,
+            pixelsPerPoint: pixelsPerPoint,
+            glitches: preparedGlitches
+        )
         encoder.endEncoding()
+    }
+
+    /// Rend hors écran le corps seul de chaque koï actuellement en glitch dans une texture dédiée.
+    private func prepareGlitches(
+        commandBuffer: MTLCommandBuffer,
+        sim: PHSimulation,
+        pixelsPerPoint: CGFloat
+    ) -> [ProviderID: PreparedGlitch] {
+        guard glitchPipeline != nil, !koiTextures.isEmpty, !sim.fish.isEmpty else { return [:] }
+
+        var active: [(PHFish, Int, Double)] = []
+        for f in sim.fish {
+            guard Float(f.grow) >= 0.02, koiTextures[f.provider] != nil else { continue }
+            let gl = sim.glitchPhase(for: f)
+            if gl.phase > 0 {
+                active.append((f, gl.phase, gl.u))
+            }
+        }
+        guard !active.isEmpty else { return [:] }
+        guard let atlas = ensureGlyphAtlas(pixelsPerPoint: pixelsPerPoint) else { return [:] }
+
+        let Lk = Float(2.6 * sim.geometry.layout.ringD)
+        let ppp = max(pixelsPerPoint, 1.0)
+        var out: [ProviderID: PreparedGlitch] = [:]
+        out.reserveCapacity(active.count)
+
+        for (f, phase, u) in active {
+            guard let set = koiTextures[f.provider] else { continue }
+            let grid = Self.glitchGrid(for: f, layout: sim.geometry.layout)
+            let pxW = max(1, Int(ceil(CGFloat(grid.bw) * ppp)))
+            let pxH = max(1, Int(ceil(CGFloat(grid.bh) * ppp)))
+            guard let offTex = ensureGlitchTexture(for: f.provider, width: pxW, height: pxH) else {
+                continue
+            }
+
+            let offPass = MTLRenderPassDescriptor()
+            offPass.colorAttachments[0].texture = offTex
+            offPass.colorAttachments[0].loadAction = .clear
+            offPass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            offPass.colorAttachments[0].storeAction = .store
+
+            guard let offEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: offPass) else {
+                continue
+            }
+            var offScreenPt = SIMD2<Float>(grid.bw, grid.bh)
+            offEncoder.setRenderPipelineState(koiPipeline)
+            offEncoder.setVertexBytes(&offScreenPt, length: MemoryLayout<SIMD2<Float>>.stride, index: 4)
+
+            let g = Float(f.grow)
+            let k = 0.45 + 0.55 * g
+            let theta = Float(f.a) + Float.pi * 0.5
+            let cosT = cos(theta)
+            let sinT = sin(theta)
+            let fx = Float(f.p.x) - grid.x0
+            let fy = Float(f.p.y) - grid.y0
+
+            encodeKoiBody(
+                encoder: offEncoder,
+                fish: f,
+                set: set,
+                fx: fx,
+                fy: fy,
+                g: g,
+                k: k,
+                cosT: cosT,
+                sinT: sinT,
+                Lk: Lk
+            )
+            offEncoder.endEncoding()
+
+            out[f.provider] = PreparedGlitch(
+                texture: offTex,
+                atlas: atlas,
+                grid: grid,
+                phase: phase,
+                u: Float(u)
+            )
+        }
+        return out
+    }
+
+    private func ensureGlitchTexture(for provider: ProviderID, width: Int, height: Int) -> MTLTexture? {
+        if let existing = glitchTextures[provider], existing.width == width, existing.height == height {
+            return existing
+        }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .private
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        glitchTextures[provider] = tex
+        return tex
+    }
+
+    private func ensureGlyphAtlas(pixelsPerPoint: CGFloat) -> MTLTexture? {
+        let ppp = max(pixelsPerPoint, 1.0)
+        if let existing = glyphAtlas, abs(glyphAtlasPPP - ppp) < 1e-3 {
+            return existing
+        }
+        guard let built = makeGlyphAtlas(pixelsPerPoint: ppp) else { return nil }
+        glyphAtlas = built
+        glyphAtlasPPP = ppp
+        return built
+    }
+
+    /// Rend l'atlas des 28 caractères en r8Unorm (une ligne de cases de 5 ppp x 8 ppp) par Core Text.
+    private func makeGlyphAtlas(pixelsPerPoint: CGFloat) -> MTLTexture? {
+        let chars = Array(Self.glitchChars)
+        let count = chars.count
+        let cellW = max(1, Int((5.0 * pixelsPerPoint).rounded()))
+        let cellH = max(1, Int((8.0 * pixelsPerPoint).rounded()))
+        let atlasW = cellW * count
+        let atlasH = cellH
+
+        var pixels = [UInt8](repeating: 0, count: atlasW * atlasH)
+        let graySpace = CGColorSpaceCreateDeviceGray()
+        let font = CTFontCreateWithName("Menlo-Bold" as CFString, 8.0 * pixelsPerPoint, nil)
+        let ascent = CTFontGetAscent(font)
+        let descent = CTFontGetDescent(font)
+        let white = CGColor(colorSpace: graySpace, components: [1.0, 1.0]) ?? CGColor(gray: 1.0, alpha: 1.0)
+
+        let drawn: Bool = pixels.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress,
+                  let ctx = CGContext(
+                      data: base,
+                      width: atlasW,
+                      height: atlasH,
+                      bitsPerComponent: 8,
+                      bytesPerRow: atlasW,
+                      space: graySpace,
+                      bitmapInfo: CGImageAlphaInfo.none.rawValue
+                  )
+            else {
+                return false
+            }
+            ctx.setFillColor(gray: 0, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: atlasW, height: atlasH))
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(true)
+            ctx.setShouldSmoothFonts(false)
+            ctx.textMatrix = .identity
+
+            let baselineY = (CGFloat(cellH) - (ascent - descent)) * 0.5
+            for (idx, ch) in chars.enumerated() {
+                let attrs: [NSAttributedString.Key: Any] = [
+                    NSAttributedString.Key(kCTFontAttributeName as String): font,
+                    NSAttributedString.Key(kCTForegroundColorAttributeName as String): white,
+                ]
+                let attrStr = NSAttributedString(string: String(ch), attributes: attrs)
+                let line = CTLineCreateWithAttributedString(attrStr)
+                let adv = CTLineGetTypographicBounds(line, nil, nil, nil)
+                let cellX = CGFloat(idx * cellW)
+                let drawX = cellX + (CGFloat(cellW) - CGFloat(adv)) * 0.5
+
+                ctx.saveGState()
+                ctx.clip(to: CGRect(x: cellX, y: 0, width: CGFloat(cellW), height: CGFloat(cellH)))
+                ctx.textPosition = CGPoint(x: drawX, y: baselineY)
+                CTLineDraw(line, ctx)
+                ctx.restoreGState()
+            }
+            return true
+        }
+        guard drawn else { return nil }
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r8Unorm,
+            width: atlasW,
+            height: atlasH,
+            mipmapped: false
+        )
+        desc.usage = .shaderRead
+        desc.storageMode = .shared
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+
+        var uploaded = false
+        pixels.withUnsafeBytes { raw in
+            if let base = raw.baseAddress {
+                tex.replace(
+                    region: MTLRegionMake2D(0, 0, atlasW, atlasH),
+                    mipmapLevel: 0,
+                    withBytes: base,
+                    bytesPerRow: atlasW
+                )
+                uploaded = true
+            }
+        }
+        return uploaded ? tex : nil
     }
 
     private func bindOilFragmentArrays(encoder: MTLRenderCommandEncoder) -> Bool {
@@ -698,19 +1085,68 @@ final class PHRenderer {
     private func encodeKois(
         encoder: MTLRenderCommandEncoder,
         sim: PHSimulation,
-        screenPt: inout SIMD2<Float>
+        screenPt: inout SIMD2<Float>,
+        pixelsPerPoint: CGFloat,
+        glitches: [ProviderID: PreparedGlitch]
     ) {
         guard !koiTextures.isEmpty, !sim.fish.isEmpty else { return }
         guard sim.fish.contains(where: { $0.grow >= 0.02 && koiTextures[$0.provider] != nil }) else { return }
 
-        encoder.setRenderPipelineState(koiPipeline)
-        encoder.setVertexBytes(&screenPt, length: MemoryLayout<SIMD2<Float>>.stride, index: 4)
-
         let Lk = Float(2.6 * sim.geometry.layout.ringD)
+        let step = Int32(floor(sim.time * 20.0))
+        let tick = Int32(floor(sim.time * 12.0))
+        let jitTick = Int32(floor(sim.time * 8.0))
+        let ppp = Float(max(pixelsPerPoint, 1.0))
+
+        var boundGlitchPipeline: Bool?
 
         for f in sim.fish {
             let g = Float(f.grow)
             guard g >= 0.02, let set = koiTextures[f.provider] else { continue }
+
+            if let gl = glitches[f.provider], let gPipe = glitchPipeline {
+                if boundGlitchPipeline != true {
+                    encoder.setRenderPipelineState(gPipe)
+                    encoder.setVertexBytes(&screenPt, length: MemoryLayout<SIMD2<Float>>.stride, index: 4)
+                    boundGlitchPipeline = true
+                }
+
+                let grid = gl.grid
+                let x0 = grid.x0
+                let y0 = grid.y0
+                let x1 = x0 + grid.bw
+                let y1 = y0 + grid.bh
+                glitchQuadVerts[0] = PHKoiVert(pos: SIMD2<Float>(x0, y0), uv: SIMD2<Float>(0, 0))
+                glitchQuadVerts[1] = PHKoiVert(pos: SIMD2<Float>(x1, y0), uv: SIMD2<Float>(1, 0))
+                glitchQuadVerts[2] = PHKoiVert(pos: SIMD2<Float>(x0, y1), uv: SIMD2<Float>(0, 1))
+                glitchQuadVerts[3] = PHKoiVert(pos: SIMD2<Float>(x1, y1), uv: SIMD2<Float>(1, 1))
+
+                let asc: Float = gl.phase == 1 ? gl.u : (gl.phase == 2 ? 1.0 : 1.0 - gl.u)
+                let shake: Float = gl.phase == 2 ? 0.0 : sin(Float.pi * gl.u)
+                var gParams = PHGlitchParams(
+                    box: SIMD4<Float>(x0, y0, grid.bw, grid.bh),
+                    grid: SIMD4<Int32>(Int32(grid.cols), Int32(grid.rows), Int32(gl.phase), 0),
+                    fx: SIMD4<Float>(asc, shake, g, ppp),
+                    timing: SIMD4<Int32>(step, tick, jitTick, Int32(bitPattern: f.glitchSeed))
+                )
+
+                encoder.setFragmentTexture(gl.texture, index: 0)
+                encoder.setFragmentTexture(gl.atlas, index: 1)
+                encoder.setFragmentBytes(&gParams, length: MemoryLayout<PHGlitchParams>.stride, index: 0)
+                glitchQuadVerts.withUnsafeBytes { raw in
+                    if let base = raw.baseAddress, raw.count > 0 {
+                        encoder.setVertexBytes(base, length: raw.count, index: 0)
+                        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+                    }
+                }
+                continue
+            }
+
+            if boundGlitchPipeline != false {
+                encoder.setRenderPipelineState(koiPipeline)
+                encoder.setVertexBytes(&screenPt, length: MemoryLayout<SIMD2<Float>>.stride, index: 4)
+                boundGlitchPipeline = false
+            }
 
             let k = 0.45 + 0.55 * g
             let theta = Float(f.a) + Float.pi * 0.5
@@ -744,53 +1180,79 @@ final class PHRenderer {
             }
 
             // 2. Corps ondulé : pose centre puis pose de virage (gauche ou droite) par-dessus.
-            let speed = Float(f.speed)
-            let phase = Float(f.phase)
-            let bend = Float(f.bend)
-            let amp = 0.045 + 0.07 * min(speed, 320.0) / 320.0 + (f.scared > 0 ? 0.03 : 0.0)
-
-            let centreAspect = Float(set.centre.width) / Float(max(set.centre.height, 1))
-            fillKoiBodyVertices(
+            encodeKoiBody(
+                encoder: encoder,
+                fish: f,
+                set: set,
                 fx: fx,
                 fy: fy,
+                g: g,
                 k: k,
                 cosT: cosT,
                 sinT: sinT,
-                Lk: Lk,
-                width: Lk * centreAspect,
-                amp: amp,
-                phase: phase,
-                bend: bend
+                Lk: Lk
             )
+        }
+    }
 
-            var centreLook = SIMD2<Float>(g, 0.0)
-            encoder.setFragmentTexture(set.centre, index: 0)
-            encoder.setFragmentBytes(&centreLook, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
-            drawKoiBodyStrip(encoder: encoder)
+    private func encodeKoiBody(
+        encoder: MTLRenderCommandEncoder,
+        fish f: PHFish,
+        set: PHKoiTextureSet,
+        fx: Float,
+        fy: Float,
+        g: Float,
+        k: Float,
+        cosT: Float,
+        sinT: Float,
+        Lk: Float
+    ) {
+        let speed = Float(f.speed)
+        let phase = Float(f.phase)
+        let bend = Float(f.bend)
+        let amp = 0.045 + 0.07 * min(speed, 320.0) / 320.0 + (f.scared > 0 ? 0.03 : 0.0)
 
-            let b = min(max(2.2 * bend, -1.0), 1.0)
-            if abs(b) > 0.02 {
-                let sideTex = b < 0 ? set.gauche : set.droite
-                let sideAspect = Float(sideTex.width) / Float(max(sideTex.height, 1))
-                if abs(sideAspect - centreAspect) > 1e-4 {
-                    fillKoiBodyVertices(
-                        fx: fx,
-                        fy: fy,
-                        k: k,
-                        cosT: cosT,
-                        sinT: sinT,
-                        Lk: Lk,
-                        width: Lk * sideAspect,
-                        amp: amp,
-                        phase: phase,
-                        bend: bend
-                    )
-                }
-                var sideLook = SIMD2<Float>(g * abs(b), 0.0)
-                encoder.setFragmentTexture(sideTex, index: 0)
-                encoder.setFragmentBytes(&sideLook, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
-                drawKoiBodyStrip(encoder: encoder)
+        let centreAspect = Float(set.centre.width) / Float(max(set.centre.height, 1))
+        fillKoiBodyVertices(
+            fx: fx,
+            fy: fy,
+            k: k,
+            cosT: cosT,
+            sinT: sinT,
+            Lk: Lk,
+            width: Lk * centreAspect,
+            amp: amp,
+            phase: phase,
+            bend: bend
+        )
+
+        var centreLook = SIMD2<Float>(g, 0.0)
+        encoder.setFragmentTexture(set.centre, index: 0)
+        encoder.setFragmentBytes(&centreLook, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+        drawKoiBodyStrip(encoder: encoder)
+
+        let b = min(max(2.2 * bend, -1.0), 1.0)
+        if abs(b) > 0.02 {
+            let sideTex = b < 0 ? set.gauche : set.droite
+            let sideAspect = Float(sideTex.width) / Float(max(sideTex.height, 1))
+            if abs(sideAspect - centreAspect) > 1e-4 {
+                fillKoiBodyVertices(
+                    fx: fx,
+                    fy: fy,
+                    k: k,
+                    cosT: cosT,
+                    sinT: sinT,
+                    Lk: Lk,
+                    width: Lk * sideAspect,
+                    amp: amp,
+                    phase: phase,
+                    bend: bend
+                )
             }
+            var sideLook = SIMD2<Float>(g * abs(b), 0.0)
+            encoder.setFragmentTexture(sideTex, index: 0)
+            encoder.setFragmentBytes(&sideLook, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+            drawKoiBodyStrip(encoder: encoder)
         }
     }
 
@@ -970,6 +1432,165 @@ final class PHRenderer {
         return nil
     }
 
+    /// Contrôle du rendu glitch ASCII sur l'état 2 (plein écran et en tuiles) :
+    /// (a) pixels hors du carré du koï 0 identiques (écart 0/255) ;
+    /// (b) dans le carré, au moins 150 pixels vert d'eau (G > R + 30 et G > 120) ;
+    /// (c) aucune erreur Metal.
+    static func checkGlitchRender() -> String? {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue(),
+              let renderer = PHRenderer(device: device)
+        else {
+            return "Metal indisponible"
+        }
+        guard renderer.glitchPipeline != nil else {
+            return "pipeline glitch_fragment absent"
+        }
+
+        let providers: [ProviderID] = [.codex, .claude, .antigravity, .copilot, .cursor]
+        renderer.loadKoiTextures(for: providers, commandQueue: queue)
+        defer { renderer.releaseKoiTextures() }
+        guard renderer.hasKoi(for: providers[0]) else {
+            return "textures koï absentes pour \(providers[0].rawValue)"
+        }
+
+        let screenSize = CGSize(width: 1512, height: 982)
+        let scale: CGFloat = 2.0
+        let pxW = Int(screenSize.width * scale)
+        let pxH = Int(screenSize.height * scale)
+
+        let texDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: pxW,
+            height: pxH,
+            mipmapped: false
+        )
+        texDesc.usage = [.renderTarget]
+        texDesc.storageMode = .shared
+        guard let texture = device.makeTexture(descriptor: texDesc) else {
+            return "création de texture Metal impossible"
+        }
+
+        let dt = 1.0 / 30.0
+        let layout = EdgeLayout(s: 0.9, n: providers.count, edge: .right, sessions: true)
+        let geom = PHGeometry.virtual(screen: screenSize, layout: layout, retracted: false)
+        let sim = PHSimulation(geometry: geom, providers: providers, seed: 42, still: false, glitchesEnabled: false)
+        sim.melt()
+        let steps = Int(((2.8 + 20.0) / dt).rounded())
+        for _ in 0..<steps {
+            sim.step(dt: dt, mouse: nil, mouseVelocity: .zero, buttonDown: false)
+        }
+        guard !sim.fish.isEmpty else {
+            return "aucun koï dans la simulation"
+        }
+
+        let grid = Self.glitchGrid(for: sim.fish[0], layout: layout)
+        let minPxX = max(0, Int(floor(CGFloat(grid.x0) * scale)))
+        let maxPxX = min(pxW, Int(ceil(CGFloat(grid.x0 + grid.bw) * scale)))
+        let minPxY = max(0, Int(floor(CGFloat(grid.y0) * scale)))
+        let maxPxY = min(pxH, Int(ceil(CGFloat(grid.y0 + grid.bh) * scale)))
+
+        let bytesPerRow = pxW * 4
+        let byteCount = bytesPerRow * pxH
+        var baseBytes = [UInt8](repeating: 0, count: byteCount)
+        var glitchBytes = [UInt8](repeating: 0, count: byteCount)
+        let logDiag = ProcessInfo.processInfo.environment["AIQUOTAEDGE_PAUSE_LOG"] == "1"
+
+        func renderBytes(tiled: Bool, into dest: inout [UInt8]) -> String? {
+            guard let cmd = queue.makeCommandBuffer() else { return "commandBuffer impossible" }
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = texture
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            pass.colorAttachments[0].storeAction = .store
+            renderer.encode(pass: pass, commandBuffer: cmd, sim: sim, pixelsPerPoint: scale, useTiles: tiled)
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            if let err = cmd.error {
+                return "erreur Metal : \(err.localizedDescription)"
+            }
+            if cmd.status != .completed {
+                return "statut Metal inattendu : \(cmd.status.rawValue)"
+            }
+            texture.getBytes(
+                &dest,
+                bytesPerRow: bytesPerRow,
+                from: MTLRegionMake2D(0, 0, pxW, pxH),
+                mipmapLevel: 0
+            )
+            return nil
+        }
+
+        let modes: [(String, Bool)] = [("plein-ecran", false), ("tuiles", true)]
+        for (modeLabel, tiled) in modes {
+            sim.clearGlitches()
+            if let err = renderBytes(tiled: tiled, into: &baseBytes) {
+                return "\(modeLabel) (sans glitch) : \(err)"
+            }
+            // Phase 2 (ASCII) au milieu du maintien.
+            sim.setGlitch(
+                fishIndex: 0,
+                start: sim.time - PHSimulation.glitchIn - 0.5 * PHSimulation.glitchHoldBase,
+                hold: PHSimulation.glitchHoldBase,
+                seed: 4242
+            )
+            if let err = renderBytes(tiled: tiled, into: &glitchBytes) {
+                return "\(modeLabel) (avec glitch) : \(err)"
+            }
+
+            var maxOutDiff = 0
+            var outDiffPixels = 0
+            var worstX = 0
+            var worstY = 0
+            var mintPixels = 0
+
+            for y in 0..<pxH {
+                let rowOff = y * bytesPerRow
+                let inY = y >= minPxY && y < maxPxY
+                for x in 0..<pxW {
+                    let off = rowOff + x * 4
+                    if inY && x >= minPxX && x < maxPxX {
+                        let g = Int(glitchBytes[off + 1])
+                        let r = Int(glitchBytes[off + 2])
+                        if g > r + 30 && g > 120 {
+                            mintPixels += 1
+                        }
+                    } else {
+                        let d0 = abs(Int(baseBytes[off]) - Int(glitchBytes[off]))
+                        let d1 = abs(Int(baseBytes[off + 1]) - Int(glitchBytes[off + 1]))
+                        let d2 = abs(Int(baseBytes[off + 2]) - Int(glitchBytes[off + 2]))
+                        let d3 = abs(Int(baseBytes[off + 3]) - Int(glitchBytes[off + 3]))
+                        let localMax = max(max(d0, d1), max(d2, d3))
+                        if localMax > 0 {
+                            outDiffPixels += 1
+                            if localMax > maxOutDiff {
+                                maxOutDiff = localMax
+                                worstX = x
+                                worstY = y
+                            }
+                        }
+                    }
+                }
+            }
+
+            if logDiag {
+                let msg = "pause-huile : glitch-rendu \(modeLabel) · vertEau \(mintPixels) px · ecartHorsCarre \(maxOutDiff)/255 (\(outDiffPixels) px) · carre=(\(Int(grid.x0)),\(Int(grid.y0)),\(Int(grid.bw)),\(Int(grid.bh)))\n"
+                if let data = msg.data(using: .utf8) {
+                    try? FileHandle.standardError.write(contentsOf: data)
+                }
+            }
+
+            if maxOutDiff > 0 {
+                return "\(modeLabel) : écart hors carré \(maxOutDiff)/255 (\(outDiffPixels) px, pire en (\(worstX), \(worstY)), carré px [\(minPxX)..\(maxPxX), \(minPxY)..\(maxPxY)])"
+            }
+            if mintPixels < 150 {
+                return "\(modeLabel) : seulement \(mintPixels) pixels vert d'eau dans le carré (seuil 150)"
+            }
+        }
+
+        return nil
+    }
+
     private static func writeShaderError(_ message: String) {
         if let data = "pause-huile : shader : \(message)\n".data(using: .utf8) {
             try? FileHandle.standardError.write(contentsOf: data)
@@ -1060,7 +1681,7 @@ enum PHSnapshot {
         func makeSim(edge: DockEdge = .right, retracted: Bool = false, still: Bool = false) -> PHSimulation {
             let layout = edge == .right ? rightLayout : leftLayout
             let geom = PHGeometry.virtual(screen: screenSize, layout: layout, retracted: retracted)
-            return PHSimulation(geometry: geom, providers: providers, seed: seed, still: still)
+            return PHSimulation(geometry: geom, providers: providers, seed: seed, still: still, glitchesEnabled: false)
         }
 
         func advance(_ sim: PHSimulation, seconds: Double, mouse: CGPoint? = nil, velocity: CGVector = .zero) {
@@ -1181,6 +1802,26 @@ enum PHSnapshot {
             sim.melt()
             advance(sim, seconds: 0.8)
             renderScene(name: "pause-8-rentre", sim: sim, showHalo: true)
+        }
+
+        // 9. Glitch : état 2 avec le koï 0 en entrée (u = 0,5) et le koï 1 en ASCII.
+        do {
+            let sim = makeSim()
+            sim.melt()
+            advance(sim, seconds: 2.8 + 20.0)
+            sim.setGlitch(
+                fishIndex: 0,
+                start: sim.time - 0.5 * PHSimulation.glitchIn,
+                hold: PHSimulation.glitchHoldBase,
+                seed: 4242
+            )
+            sim.setGlitch(
+                fishIndex: 1,
+                start: sim.time - PHSimulation.glitchIn - 0.5 * PHSimulation.glitchHoldBase,
+                hold: PHSimulation.glitchHoldBase,
+                seed: 7331
+            )
+            renderScene(name: "pause-9-glitch", sim: sim, showHalo: true)
         }
     }
 

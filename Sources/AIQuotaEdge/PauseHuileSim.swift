@@ -201,6 +201,14 @@ struct PHFish {
     var goal: CGPoint = .zero
     /// Instant de renouvellement du but (phase C3).
     var goalTime: Double = 0
+    /// État du glitch ASCII (phase C5) : .infinity quand aucun glitch n'est prévu ni actif.
+    var glitchStart: Double = .infinity
+    var glitchHold: Double = 0
+    var glitchSeed: UInt32 = 0
+    var nextGlitch: Double = .infinity
+    var wasScared: Bool = false
+    /// Instant de fin du dernier glitch terminé (pour le délai de 2 s sur la panique).
+    var lastGlitchEnd: Double = -.infinity
 
     /// Vrai quand le poisson nage vers la gauche (miroir horizontal).
     var facingLeft: Bool { cos(a) < 0 }
@@ -217,9 +225,14 @@ struct PHFish {
 // MARK: - Simulation pure
 
 final class PHSimulation {
+    static let glitchIn: Double = 0.35
+    static let glitchHoldBase: Double = 2.2
+    static let glitchOut: Double = 0.35
+
     let geometry: PHGeometry
     let providers: [ProviderID]
     let isStill: Bool
+    var glitchesEnabled: Bool
 
     /// Limites configurables (adaptées par les niveaux du mode dégradé en phase G).
     var maxBlobs: Int = 64
@@ -239,17 +252,27 @@ final class PHSimulation {
     private var rng: PHRandom
     /// Générateur dédié aux buts des koïs pour ne pas décaler les tirages des gouttes (phase C3).
     private var fishRng: PHRandom
+    /// Générateur dédié au glitch ASCII pour ne décaler ni les gouttes ni les buts des koïs (phase C5).
+    private var glitchRng: PHRandom
     private var nextId: UInt32 = 1
     private var grabbedId: UInt32?
     private var grabOffset: CGVector = .zero
     private var frozenStill: Bool = false
 
-    init(geometry: PHGeometry, providers: [ProviderID], seed: UInt64, still: Bool = false) {
+    init(
+        geometry: PHGeometry,
+        providers: [ProviderID],
+        seed: UInt64,
+        still: Bool = false,
+        glitchesEnabled: Bool = true
+    ) {
         self.geometry = geometry
         self.providers = providers
         self.isStill = still
+        self.glitchesEnabled = glitchesEnabled && !still
         self.rng = PHRandom(seed: seed)
         self.fishRng = PHRandom(seed: seed ^ 0x5DEE_CE66_D1CE_4E5B)
+        self.glitchRng = PHRandom(seed: seed ^ 0x9E37_79B9_7F4A_7C15)
         self.blobBase = Self.computeBlobBase(geometry: geometry)
 
         // Positionne les poissons au repos (croissance 0) avant le départ de la liquéfaction.
@@ -285,6 +308,11 @@ final class PHSimulation {
                 fish[i].scared = 0
                 fish[i].grow = 1
                 fish[i].blinkRemaining = 0
+                fish[i].glitchStart = .infinity
+                fish[i].glitchHold = 0
+                fish[i].nextGlitch = .infinity
+                fish[i].wasScared = false
+                fish[i].lastGlitchEnd = -.infinity
             }
             frozenStill = true
         }
@@ -393,6 +421,13 @@ final class PHSimulation {
         colAmt = 1
         sheen = 0
         labelsAlpha = 1
+
+        // Déclencheur fonte (phase C5) : koï i à 1.4 + 0.25 i s.
+        if glitchesEnabled && !isStill {
+            for i in fish.indices {
+                startGlitch(fishIndex: i, delay: 1.4 + 0.25 * Double(i), holdScale: 1.0)
+            }
+        }
     }
 
     func reform() {
@@ -435,6 +470,13 @@ final class PHSimulation {
 
         phase = .reforming
         phaseTime = 0
+
+        // Déclencheur reformation (phase C5) : koï i à 0.06 i s, échelle 0.25.
+        if glitchesEnabled && !isStill {
+            for i in fish.indices {
+                startGlitch(fishIndex: i, delay: 0.06 * Double(i), holdScale: 0.25)
+            }
+        }
     }
 
     // MARK: Pas de simulation
@@ -476,6 +518,7 @@ final class PHSimulation {
 
         stepBlobs(dt: dt, mouse: mouse, mouseVelocity: mouseVelocity, buttonDown: buttonDown)
         stepFish(dt: dt, mouse: mouse, mouseVelocity: mouseVelocity)
+        stepGlitch()
 
         if phase == .reforming && phaseTime >= 1.82 - 1e-9 {
             phase = .finished
@@ -1204,6 +1247,91 @@ final class PHSimulation {
         }
     }
 
+    // MARK: Glitch ASCII des koïs (phase C5)
+
+    /// Phase active du glitch d'un koï : 0 rien, 1 entrée, 2 ASCII, 3 sortie, avec avancement u dans [0, 1].
+    func glitchPhase(for f: PHFish) -> (phase: Int, u: Double) {
+        guard f.glitchStart.isFinite else { return (0, 0) }
+        let elapsed = time - f.glitchStart
+        if elapsed < 0 { return (0, 0) }
+        if elapsed < Self.glitchIn {
+            return (1, elapsed / Self.glitchIn)
+        }
+        let h = f.glitchHold
+        if elapsed < Self.glitchIn + h {
+            return (2, h > 0 ? (elapsed - Self.glitchIn) / h : 1.0)
+        }
+        if elapsed < Self.glitchIn + h + Self.glitchOut {
+            return (3, (elapsed - Self.glitchIn - h) / Self.glitchOut)
+        }
+        return (0, 0)
+    }
+
+    /// Efface tout glitch en cours ou prévu sur les koïs (utilisé par les contrôles et les états figés).
+    func clearGlitches() {
+        for i in fish.indices {
+            fish[i].glitchStart = .infinity
+            fish[i].glitchHold = 0
+            fish[i].glitchSeed = 0
+            fish[i].nextGlitch = .infinity
+            fish[i].wasScared = false
+            fish[i].lastGlitchEnd = -.infinity
+        }
+    }
+
+    /// Impose un glitch sur un koï donné (pour les contrôles de rendu et l'état figé pause-9-glitch).
+    func setGlitch(fishIndex: Int, start: Double, hold: Double, seed: UInt32) {
+        guard fish.indices.contains(fishIndex) else { return }
+        fish[fishIndex].glitchStart = start
+        fish[fishIndex].glitchHold = hold
+        fish[fishIndex].glitchSeed = seed
+    }
+
+    @discardableResult
+    private func startGlitch(fishIndex i: Int, delay: Double = 0, holdScale: Double = 1.0) -> Bool {
+        guard fish.indices.contains(i) else { return false }
+        if fish[i].glitchStart.isFinite {
+            let end = fish[i].glitchStart + Self.glitchIn + fish[i].glitchHold + Self.glitchOut
+            if time < end {
+                return false
+            }
+            fish[i].lastGlitchEnd = end
+            fish[i].glitchStart = .infinity
+        }
+        fish[i].glitchStart = time + delay
+        fish[i].glitchHold = Self.glitchHoldBase * holdScale * glitchRng.uniform(0.8, 1.25)
+        fish[i].glitchSeed = UInt32(floor(glitchRng.uniform(0.0, 1_000_000.0)))
+        return true
+    }
+
+    private func stepGlitch() {
+        for i in fish.indices {
+            if fish[i].glitchStart.isFinite {
+                let end = fish[i].glitchStart + Self.glitchIn + fish[i].glitchHold + Self.glitchOut
+                if time >= end {
+                    fish[i].lastGlitchEnd = end
+                    fish[i].glitchStart = .infinity
+                }
+            }
+            let isScared = fish[i].scared > 0
+            if glitchesEnabled && !isStill && (phase == .melting || phase == .oil) {
+                if fish[i].grow > 0.98 {
+                    if !fish[i].nextGlitch.isFinite {
+                        fish[i].nextGlitch = time + glitchRng.uniform(6.0, 14.0)
+                    }
+                    if time >= fish[i].nextGlitch {
+                        startGlitch(fishIndex: i)
+                        fish[i].nextGlitch = time + glitchRng.uniform(20.0, 45.0)
+                    }
+                }
+                if isScared && !fish[i].wasScared && (time - fish[i].lastGlitchEnd >= 2.0) {
+                    startGlitch(fishIndex: i)
+                }
+            }
+            fish[i].wasScared = isScared
+        }
+    }
+
     // MARK: Helpers internes (création, tests isolés, mathématiques)
 
     private func allocateId() -> UInt32 {
@@ -1368,6 +1496,15 @@ final class PHSimulation {
         let h = max(k - abs(a - b), 0) / k
         return min(a, b) - h * h * k * 0.25
     }
+
+    /// Hachage 32 bits identique à glHash dans design-glitch.js et dans le shader Metal.
+    static func glHash(_ a: Int32, _ b: Int32, _ c: Int32) -> Double {
+        var h = UInt32(bitPattern: a) &* 374_761_393
+            &+ UInt32(bitPattern: b) &* 668_265_263
+            &+ UInt32(bitPattern: c) &* 1_274_126_177
+        h = (h ^ (h >> 13)) &* 1_274_126_177
+        return Double(h ^ (h >> 16)) / 4_294_967_296.0
+    }
 }
 
 // MARK: - Contrôles automatiques (--pause-check)
@@ -1400,6 +1537,8 @@ enum PHCheck {
             ("cout-pas", checkCoutPas),
             ("mercure", checkMercure),
             ("tuiles-identiques", PHRenderer.tilesMatchFullScreen),
+            ("glitch-declencheurs", checkGlitchDeclencheurs),
+            ("glitch-rendu", PHRenderer.checkGlitchRender),
         ]
 
         var okCount = 0
@@ -1422,11 +1561,18 @@ enum PHCheck {
         edge: DockEdge = .right,
         seed: UInt64 = 42,
         still: Bool = false,
-        screen: CGSize = CGSize(width: 1512, height: 982)
+        screen: CGSize = CGSize(width: 1512, height: 982),
+        glitchesEnabled: Bool = true
     ) -> PHSimulation {
         let layout = EdgeLayout(s: 0.9, n: defaultProviders.count, edge: edge, sessions: true)
         let geom = PHGeometry.virtual(screen: screen, layout: layout)
-        return PHSimulation(geometry: geom, providers: defaultProviders, seed: seed, still: still)
+        return PHSimulation(
+            geometry: geom,
+            providers: defaultProviders,
+            seed: seed,
+            still: still,
+            glitchesEnabled: glitchesEnabled
+        )
     }
 
     private static func mobileArea(_ sim: PHSimulation) -> Double {
@@ -2052,6 +2198,199 @@ enum PHCheck {
         }
         guard let distAfter = d1, distAfter < d0 else {
             return "cohésion en échec : \(detail)"
+        }
+        return nil
+    }
+
+    // 23. glitch-declencheurs :
+    // (a) fonte puis 2 s : les 5 koïs ont glitchStart à 1.4 + 0.25 i (± 1e-6) ;
+    // (b) 120 s d'huile sans souris : chaque koï a glitché entre 2 et 6 fois, jamais deux glitchs qui se chevauchent ;
+    // (c) souris posée sur un koï : glitch lancé au même pas ; reposée 1 s après la fin : rien avant 2 s ;
+    // (d) reform() : un glitch par koï, échelle 0,25 ;
+    // (e) still (et sans glitch) : aucun glitch en 60 s ;
+    // (f) mêmes temps de glitch pour la même graine, positions gouttes et koïs identiques à 1e-9 près avec et sans glitch.
+    private static func checkGlitchDeclencheurs() -> String? {
+        // (a) Fonte puis 2 s.
+        let sim = makeSim(seed: 42)
+        sim.melt()
+        advance(sim, seconds: 2.0)
+        guard sim.fish.count == 5 else {
+            return "(a) poissons=\(sim.fish.count) (attendu 5)"
+        }
+        var meltStarts: [Double] = []
+        for i in 0..<5 {
+            let expected = 1.4 + 0.25 * Double(i)
+            let actual = sim.fish[i].glitchStart
+            meltStarts.append(actual)
+            if !actual.isFinite || abs(actual - expected) > 1e-6 {
+                return "(a) koï \(i) glitchStart=\(actual) (attendu \(expected))"
+            }
+        }
+
+        // (b) Finir la fonte (0,8 s restant) puis 120 s d'huile sans souris.
+        advance(sim, seconds: 0.8)
+        let oilSteps = Int((120.0 / dt).rounded())
+        var counts = [Int](repeating: 0, count: 5)
+        var lastSeenStart = sim.fish.map(\.glitchStart)
+        var lastSeenEnd = sim.fish.map { f -> Double in
+            f.glitchStart.isFinite
+                ? f.glitchStart + PHSimulation.glitchIn + f.glitchHold + PHSimulation.glitchOut
+                : -.infinity
+        }
+        for _ in 0..<oilSteps {
+            sim.step(dt: dt, mouse: nil, mouseVelocity: .zero, buttonDown: false)
+            for i in 0..<5 {
+                let s = sim.fish[i].glitchStart
+                if s.isFinite && s != lastSeenStart[i] {
+                    if s < lastSeenEnd[i] - 1e-9 {
+                        return "(b) chevauchement koï \(i) : début \(String(format: "%.3f", s)) < fin précédente \(String(format: "%.3f", lastSeenEnd[i]))"
+                    }
+                    counts[i] += 1
+                    lastSeenStart[i] = s
+                    lastSeenEnd[i] = s + PHSimulation.glitchIn + sim.fish[i].glitchHold + PHSimulation.glitchOut
+                }
+            }
+        }
+        for i in 0..<5 {
+            if !(2...6).contains(counts[i]) {
+                return "(b) koï \(i) : \(counts[i]) glitchs en 120 s (attendu 2..6, tous=\(counts))"
+            }
+        }
+
+        // (c) Panique devant la souris + délai de 2 s après la fin.
+        let simC = makeSim(seed: 42)
+        simC.spontaneousShedding = false
+        simC.configureForCheck(
+            blobs: [(CGPoint(x: 756, y: 491), .zero, 200, 0)],
+            fish: [(CGPoint(x: 756, y: 491), 0, 40)]
+        )
+        simC.step(dt: dt, mouse: simC.fish[0].p, mouseVelocity: .zero, buttonDown: false)
+        let panicStart = simC.fish[0].glitchStart
+        guard panicStart.isFinite && abs(panicStart - simC.time) <= 1e-9 else {
+            return "(c) glitch non lancé au même pas sur panique : start=\(panicStart), t=\(simC.time)"
+        }
+        let firstEnd = panicStart + PHSimulation.glitchIn + simC.fish[0].glitchHold + PHSimulation.glitchOut
+        // Avancer sans souris jusqu'à 1 s après la fin du premier glitch.
+        while simC.time < firstEnd + 1.0 - 1e-9 {
+            simC.step(dt: dt, mouse: nil, mouseVelocity: .zero, buttonDown: false)
+        }
+        guard !simC.fish[0].glitchStart.isFinite && simC.fish[0].scared == 0 else {
+            return "(c) état inattendu à fin+1s : start=\(simC.fish[0].glitchStart), scared=\(simC.fish[0].scared)"
+        }
+        // Reposer la souris 1 s après la fin : panique oui, mais aucun glitch avant 2 s.
+        simC.step(dt: dt, mouse: simC.fish[0].p, mouseVelocity: .zero, buttonDown: false)
+        guard simC.fish[0].scared > 0 else {
+            return "(c) panique attendue à fin+1s"
+        }
+        guard !simC.fish[0].glitchStart.isFinite else {
+            return "(c) glitch relancé trop tôt à fin+1s (start=\(simC.fish[0].glitchStart), fin=\(firstEnd))"
+        }
+        // Attendre que la panique retombe et qu'au moins 2 s se soient écoulées depuis firstEnd.
+        while simC.time < firstEnd + 2.05 || simC.fish[0].scared > 0 || simC.fish[0].wasScared {
+            simC.step(dt: dt, mouse: nil, mouseVelocity: .zero, buttonDown: false)
+            if simC.time < firstEnd + 2.0 - 1e-9 && simC.fish[0].glitchStart.isFinite {
+                return "(c) glitch inattendu avant 2 s (t=\(simC.time), start=\(simC.fish[0].glitchStart))"
+            }
+        }
+        // Reposer la souris au-delà de 2 s : un nouveau glitch part.
+        simC.step(dt: dt, mouse: simC.fish[0].p, mouseVelocity: .zero, buttonDown: false)
+        guard simC.fish[0].glitchStart.isFinite && abs(simC.fish[0].glitchStart - simC.time) <= 1e-9 else {
+            return "(c) glitch attendu après 2 s : start=\(simC.fish[0].glitchStart), t=\(simC.time)"
+        }
+
+        // (d) reform() : un glitch par koï, échelle 0,25.
+        let simD = makeSim(seed: 42)
+        simD.melt()
+        advance(simD, seconds: 6.0)
+        simD.reform()
+        let tRef = simD.time
+        let minHold = PHSimulation.glitchHoldBase * 0.25 * 0.8 - 1e-9
+        let maxHold = PHSimulation.glitchHoldBase * 0.25 * 1.25 + 1e-9
+        for i in 0..<5 {
+            let expectedStart = tRef + 0.06 * Double(i)
+            let actualStart = simD.fish[i].glitchStart
+            let hold = simD.fish[i].glitchHold
+            if !actualStart.isFinite || abs(actualStart - expectedStart) > 1e-6 {
+                return "(d) reform koï \(i) start=\(actualStart) (attendu \(expectedStart))"
+            }
+            if hold < minHold || hold > maxHold {
+                return "(d) reform koï \(i) hold=\(String(format: "%.3f", hold)) hors [\(String(format: "%.3f", minHold)), \(String(format: "%.3f", maxHold))]"
+            }
+        }
+
+        // (e) still (et glitchesEnabled=false) : aucun glitch en 60 s.
+        let simStill = makeSim(seed: 42, still: true)
+        for _ in 0..<Int((60.0 / dt).rounded()) {
+            simStill.step(dt: dt, mouse: simStill.fish.first?.p, mouseVelocity: .zero, buttonDown: false)
+            if simStill.fish.contains(where: { $0.glitchStart.isFinite }) {
+                return "(e) glitch déclenché en mode still"
+            }
+        }
+        let simOff = makeSim(seed: 42, glitchesEnabled: false)
+        simOff.melt()
+        for _ in 0..<Int((60.0 / dt).rounded()) {
+            simOff.step(dt: dt, mouse: simOff.fish.first?.p, mouseVelocity: .zero, buttonDown: false)
+            if simOff.fish.contains(where: { $0.glitchStart.isFinite }) {
+                return "(e) glitch déclenché alors que glitchesEnabled=false"
+            }
+        }
+        simOff.reform()
+        if simOff.fish.contains(where: { $0.glitchStart.isFinite }) {
+            return "(e) glitch déclenché à reform() alors que glitchesEnabled=false"
+        }
+
+        // (f) Déterminisme des temps de glitch et indépendance des positions (avec et sans glitch).
+        let simF1 = makeSim(seed: 42, glitchesEnabled: true)
+        let simF2 = makeSim(seed: 42, glitchesEnabled: true)
+        let simF3 = makeSim(seed: 42, glitchesEnabled: false)
+        simF1.melt()
+        simF2.melt()
+        simF3.melt()
+        var starts1 = [[Double]](repeating: [], count: 5)
+        var starts2 = [[Double]](repeating: [], count: 5)
+        var prev1 = [Double](repeating: .infinity, count: 5)
+        var prev2 = [Double](repeating: .infinity, count: 5)
+        for _ in 0..<Int((30.0 / dt).rounded()) {
+            simF1.step(dt: dt, mouse: nil, mouseVelocity: .zero, buttonDown: false)
+            simF2.step(dt: dt, mouse: nil, mouseVelocity: .zero, buttonDown: false)
+            simF3.step(dt: dt, mouse: nil, mouseVelocity: .zero, buttonDown: false)
+            for i in 0..<5 {
+                let s1 = simF1.fish[i].glitchStart
+                if s1.isFinite && s1 != prev1[i] {
+                    starts1[i].append(s1)
+                    prev1[i] = s1
+                }
+                let s2 = simF2.fish[i].glitchStart
+                if s2.isFinite && s2 != prev2[i] {
+                    starts2[i].append(s2)
+                    prev2[i] = s2
+                }
+            }
+        }
+        guard starts1 == starts2 else {
+            return "(f) temps de glitch non déterministes : \(starts1) vs \(starts2)"
+        }
+        guard simF1.blobs.count == simF3.blobs.count && simF1.fish.count == simF3.fish.count else {
+            return "(f) effectifs modifiés avec/sans glitch"
+        }
+        for (ba, bb) in zip(simF1.blobs, simF3.blobs) {
+            if abs(Double(ba.p.x - bb.p.x)) > 1e-9 || abs(Double(ba.p.y - bb.p.y)) > 1e-9 {
+                return "(f) décalage goutte \(ba.id) : \(ba.p) vs \(bb.p)"
+            }
+        }
+        for (fa, fb) in zip(simF1.fish, simF3.fish) {
+            if abs(Double(fa.p.x - fb.p.x)) > 1e-9 || abs(Double(fa.p.y - fb.p.y)) > 1e-9 {
+                return "(f) décalage koï \(fa.provider.rawValue) : \(fa.p) vs \(fb.p)"
+            }
+        }
+
+        if ProcessInfo.processInfo.environment["AIQUOTAEDGE_PAUSE_LOG"] == "1" {
+            let meltText = meltStarts.map { String(format: "%.2f", $0) }.joined(separator: ",")
+            let countsText = zip(defaultProviders, counts).map { "\($0.0.rawValue)=\($0.1)" }.joined(separator: " ")
+            let msg = "pause-huile : glitch-declencheurs fonte=[\(meltText)] huile120s=[\(countsText)]\n"
+            if let data = msg.data(using: .utf8) {
+                try? FileHandle.standardError.write(contentsOf: data)
+            }
         }
         return nil
     }
