@@ -138,9 +138,15 @@ enum RingMetric: String, CaseIterable, Identifiable {
 }
 
 enum DockEdge: String, CaseIterable, Identifiable {
-    case right, left
+    case right, left, top
     var id: String { rawValue }
-    var label: String { self == .right ? "Droite" : "Gauche" }
+    var label: String {
+        switch self {
+        case .right: return "Droite"
+        case .left: return "Gauche"
+        case .top: return "Haut"
+        }
+    }
 }
 
 extension Color {

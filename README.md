@@ -2,7 +2,7 @@
 
 # AI Quota Edge
 
-Panneau natif macOS, collé au bord de l'écran, qui affiche d'un coup d'œil la consommation de tes forfaits d'agents de code : Codex (ChatGPT), Claude Code, Antigravity, Copilot, Cursor et Mistral Vibe.
+Panneau natif macOS, collé au bord de l'écran (gauche, droite, ou en barre sous la barre des menus), qui affiche d'un coup d'œil la consommation de tes forfaits d'agents de code : Codex (ChatGPT), Claude Code, Antigravity, Copilot, Cursor et Mistral Vibe.
 
 ![Démonstration d'AI Quota Edge](docs/promo.gif)
 
@@ -102,9 +102,9 @@ Sources, lues en local et en lecture seule (formats internes, non documentés) :
 
 ## Usage
 - Survol d'un anneau : bulle de détail (5 h, semaine, coût de la semaine).
-- Glisser le noir du panneau vers le haut ou le bas : déplace le panneau le long du bord (la bulle ouverte suit ; position gardée, même réglage que « Hauteur »).
+- Glisser le noir du panneau vers le haut ou le bas : déplace le panneau le long du bord (la bulle ouverte suit ; position gardée, même réglage que « Hauteur »). En haut, la barre se glisse de gauche à droite (réglage « Position ») ; sa bulle et la liste des sessions descendent sous l'anneau, et rentrée elle ne laisse qu'une bande de repères sous la barre des menus (sous l'encoche si la barre des menus est masquée).
 - Clic sur un anneau, sur le nom du service ou sur l'icône à côté : ouvre l'app associée (ChatGPT, Claude, Antigravity, github.com/settings/copilot, Cursor par défaut ; modifiable dans les réglages).
-- Roue dentée ou icône de la barre de menus : réglages (bord, hauteur, taille, rentrée auto, couleurs, services, fréquence).
+- Roue dentée ou icône de la barre de menus : réglages (bord : gauche, haut ou droite ; hauteur ou position, taille, rentrée auto, couleurs, services, fréquence).
 - `AIQuotaEdge --update` : cherche et installe la dernière version publiée.
 - `AIQuotaEdge --icon <dossier>` : redessine l'icône en PNG (16 à 1024 px) ; `iconutil` en fait `Resources/AppIcon.icns`.
 - `AIQuotaEdge --promo <sortie.mp4>` : regénère la vidéo de présentation (valeurs de démonstration, ffmpeg requis).

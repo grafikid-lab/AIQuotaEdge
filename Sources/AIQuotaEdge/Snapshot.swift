@@ -29,6 +29,12 @@ enum Snapshot {
             ("panel-left-sessions", nil, false, .left),
             ("panel-pinned-claude", .claude, false, .right),
             ("panel-expanded-sessions", nil, false, .right),
+            ("panel-top-rest", nil, false, .top),
+            ("panel-top-claude", .claude, false, .top),
+            ("panel-top-vibe", .vibe, false, .top),
+            ("panel-top-sessions", nil, false, .top),
+            ("panel-top-pinned-claude", .claude, false, .top),
+            ("panel-top-retracted", nil, true, .top),
         ]
         let savedPin = UserDefaults.standard.object(forKey: "sessionsPinned")
         defer { UserDefaults.standard.set(savedPin, forKey: "sessionsPinned") }
@@ -53,8 +59,9 @@ enum Snapshot {
                     .transaction { $0.animation = nil }
                     .frame(width: L.width, height: L.height)
                     .clipped()
+                    .padding(.top, edge == .top ? 24 : 0)
             }
-            .frame(width: L.width + 160, height: L.height)
+            .frame(width: L.width + (edge == .top ? 0 : 160), height: L.height + (edge == .top ? 84 : 0))
             write(view, to: "\(dir)/\(name).png")
         }
         prefs.edge = savedEdge

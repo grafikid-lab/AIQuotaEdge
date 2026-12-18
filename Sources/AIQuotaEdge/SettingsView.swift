@@ -131,7 +131,7 @@ struct SettingsView: View {
             Section("Position") {
                 Picker("Bord", selection: $prefs.edge) {
                     // Dans l'ordre de l'écran : Gauche à gauche, Droite à droite.
-                    ForEach([DockEdge.left, .right]) { Text($0.label).tag($0) }
+                    ForEach([DockEdge.left, .top, .right]) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 if NSScreen.screens.count > 1 {
@@ -141,11 +141,21 @@ struct SettingsView: View {
                         }
                     }
                 }
-                LabeledContent("Hauteur") {
-                    HStack {
-                        Image(systemName: "arrow.up.to.line").foregroundStyle(.secondary)
-                        Slider(value: $prefs.verticalPosition, in: 0...1)
-                        Image(systemName: "arrow.down.to.line").foregroundStyle(.secondary)
+                if prefs.edge == .top {
+                    LabeledContent("Position") {
+                        HStack {
+                            Image(systemName: "arrow.left.to.line").foregroundStyle(.secondary)
+                            Slider(value: $prefs.horizontalPosition, in: 0...1)
+                            Image(systemName: "arrow.right.to.line").foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    LabeledContent("Hauteur") {
+                        HStack {
+                            Image(systemName: "arrow.up.to.line").foregroundStyle(.secondary)
+                            Slider(value: $prefs.verticalPosition, in: 0...1)
+                            Image(systemName: "arrow.down.to.line").foregroundStyle(.secondary)
+                        }
                     }
                 }
                 LabeledContent("Taille") {

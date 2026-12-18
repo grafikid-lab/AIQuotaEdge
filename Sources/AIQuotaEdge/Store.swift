@@ -11,6 +11,8 @@ final class Prefs: ObservableObject {
 
     @Published var edge: DockEdge { didSet { d.set(edge.rawValue, forKey: "edge") } }
     @Published var verticalPosition: Double { didSet { d.set(verticalPosition, forKey: "verticalPosition") } }
+    /// Position le long du bord haut : 0 = gauche, 1 = droite.
+    @Published var horizontalPosition: Double { didSet { d.set(horizontalPosition, forKey: "horizontalPosition") } }
     @Published var scale: Double { didSet { d.set(scale, forKey: "scale") } }
     @Published var screenIndex: Int { didSet { d.set(screenIndex, forKey: "screenIndex") } }
     @Published var autoRetract: Bool { didSet { d.set(autoRetract, forKey: "autoRetract") } }
@@ -43,6 +45,7 @@ final class Prefs: ObservableObject {
     private init() {
         edge = DockEdge(rawValue: d.string(forKey: "edge") ?? "") ?? .right
         verticalPosition = d.object(forKey: "verticalPosition") as? Double ?? 0.5
+        horizontalPosition = d.object(forKey: "horizontalPosition") as? Double ?? 0.5
         scale = d.object(forKey: "scale") as? Double ?? 0.9
         screenIndex = d.object(forKey: "screenIndex") as? Int ?? 0
         autoRetract = d.object(forKey: "autoRetract") as? Bool ?? false
@@ -138,7 +141,7 @@ final class Prefs: ObservableObject {
     }
 
     func resetAppearance() {
-        edge = .right; verticalPosition = 0.5; scale = 0.9; autoRetract = false
+        edge = .right; verticalPosition = 0.5; horizontalPosition = 0.5; scale = 0.9; autoRetract = false
         for id in ProviderID.allCases { colors[id] = id.defaultColorHex }
         antigravityGradient = true
     }
