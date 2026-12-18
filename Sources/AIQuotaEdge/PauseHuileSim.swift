@@ -157,6 +157,16 @@ enum PHPhase: Equatable {
     case finished
 }
 
+/// Déclencheurs actifs du glitch ASCII selon le niveau de charge (phase G).
+enum PHGlitchMode: Equatable {
+    /// Niveaux 0 à 2 : au hasard, panique, fonte et reformation.
+    case all
+    /// Niveau 3 : fonte et reformation seules.
+    case transitionsOnly
+    /// Niveau 4 ou « Réduire les animations » : aucun glitch.
+    case none
+}
+
 struct PHBlob {
     let id: UInt32
     var p: CGPoint
@@ -232,7 +242,12 @@ final class PHSimulation {
     let geometry: PHGeometry
     let providers: [ProviderID]
     let isStill: Bool
-    var glitchesEnabled: Bool
+    /// Déclencheurs de glitch autorisés selon le niveau de charge (phase G).
+    var glitchMode: PHGlitchMode
+    var glitchesEnabled: Bool {
+        get { glitchMode != .none }
+        set { glitchMode = newValue && !isStill && !frozenStill ? .all : .none }
+    }
 
     /// Limites configurables (adaptées par les niveaux du mode dégradé en phase G).
     var maxBlobs: Int = 64
@@ -264,16 +279,18 @@ final class PHSimulation {
         providers: [ProviderID],
         seed: UInt64,
         still: Bool = false,
-        glitchesEnabled: Bool = true
+        glitchesEnabled: Bool = true,
+        maxBlobs: Int = 64
     ) {
         self.geometry = geometry
         self.providers = providers
         self.isStill = still
-        self.glitchesEnabled = glitchesEnabled && !still
+        self.glitchMode = (glitchesEnabled && !still) ? .all : .none
+        self.maxBlobs = max(12, maxBlobs)
         self.rng = PHRandom(seed: seed)
         self.fishRng = PHRandom(seed: seed ^ 0x5DEE_CE66_D1CE_4E5B)
         self.glitchRng = PHRandom(seed: seed ^ 0x9E37_79B9_7F4A_7C15)
-        self.blobBase = Self.computeBlobBase(geometry: geometry)
+        self.blobBase = Self.computeBlobBase(geometry: geometry, maxBlobs: self.maxBlobs)
 
         // Positionne les poissons au repos (croissance 0) avant le départ de la liquéfaction.
         self.fish = providers.enumerated().map { idx, id in
@@ -362,7 +379,10 @@ final class PHSimulation {
         let y0 = geometry.blobY0
         let y1 = geometry.blobY1
         let stepY = 12 * u
-        let countN = min(max(1, Int(floor((y1 - y0) / stepY)) + 1), 54)
+        let rawCount = max(1, Int(floor((y1 - y0) / stepY)) + 1)
+        let meltCap = max(1, maxBlobs - 10)
+        let countN = min(rawCount, meltCap)
+        let actualStepY: CGFloat = (countN < rawCount && countN > 1) ? (y1 - y0) / CGFloat(countN - 1) : stepY
         blobBase = sqrt(0.36 * W * H / (CGFloat(countN) * .pi))
 
         let r0 = L.colW * 0.5 - 3 * u
@@ -371,7 +391,7 @@ final class PHSimulation {
         let kickScale = max(CGFloat(1), W / 1512)
 
         for i in 0..<countN {
-            let y = y0 + CGFloat(i) * stepY
+            let y = y0 + CGFloat(i) * actualStepY
             let x = geometry.colCenterX + rng.uniform(-5 * u, 5 * u)
             let tr = blobBase * rng.uniform(0.4, 1.3)
             let ang = (dir > 0 ? CGFloat(0) : CGFloat.pi) + rng.uniform(-1.5, 1.5)
@@ -423,11 +443,82 @@ final class PHSimulation {
         labelsAlpha = 1
 
         // Déclencheur fonte (phase C5) : koï i à 1.4 + 0.25 i s.
-        if glitchesEnabled && !isStill {
+        if glitchMode != .none && !isStill && !frozenStill {
             for i in fish.indices {
                 startGlitch(fishIndex: i, delay: 1.4 + 0.25 * Double(i), holdScale: 1.0)
             }
         }
+    }
+
+    /// Applique les limites d'un niveau de charge et fusionne les plus petites gouttes jusqu'au plafond.
+    func applyLoadSettings(
+        maxBlobs newMaxBlobs: Int,
+        shedCap newShedCap: Int,
+        spontaneousShedding newSpontaneousShedding: Bool,
+        glitchMode newGlitchMode: PHGlitchMode
+    ) {
+        maxBlobs = max(12, newMaxBlobs)
+        shedCap = max(0, min(newShedCap, maxBlobs))
+        spontaneousShedding = newSpontaneousShedding
+        glitchMode = (isStill || frozenStill) ? .none : newGlitchMode
+        blobBase = Self.computeBlobBase(geometry: geometry, maxBlobs: maxBlobs)
+        if phase == .melting || phase == .oil {
+            enforceBlobCap()
+        }
+    }
+
+    /// Fusionne les plus petites gouttes mobiles dans leur voisine la plus proche jusqu'à respecter maxBlobs.
+    func enforceBlobCap() {
+        while blobs.count > maxBlobs {
+            var smallIdx: Int?
+            for idx in blobs.indices {
+                let b = blobs[idx]
+                if b.fixed || b.grabbed { continue }
+                if let current = smallIdx {
+                    if b.r < blobs[current].r || (b.r == blobs[current].r && b.id < blobs[current].id) {
+                        smallIdx = idx
+                    }
+                } else {
+                    smallIdx = idx
+                }
+            }
+            guard let sIdx = smallIdx else { break }
+
+            let small = blobs[sIdx]
+            var bestPartner: Int?
+            var bestDistSq: CGFloat = .infinity
+            for idx in blobs.indices where idx != sIdx {
+                let b = blobs[idx]
+                if b.fixed { continue }
+                let dx = b.p.x - small.p.x
+                let dy = b.p.y - small.p.y
+                let dSq = dx * dx + dy * dy
+                if let current = bestPartner {
+                    if dSq < bestDistSq || (dSq == bestDistSq && b.id < blobs[current].id) {
+                        bestDistSq = dSq
+                        bestPartner = idx
+                    }
+                } else {
+                    bestDistSq = dSq
+                    bestPartner = idx
+                }
+            }
+            guard let pIdx = bestPartner else { break }
+
+            let removed = mergePair(i: pIdx, j: sIdx, impact: 0)
+            blobs.remove(at: removed)
+        }
+    }
+
+    /// Fige la simulation en nature morte lors d'une montée au niveau 4 en cours de pause.
+    func freezeStill() {
+        frozenStill = true
+        grabbedId = nil
+        for i in blobs.indices {
+            blobs[i].grabbed = false
+        }
+        glitchMode = .none
+        clearGlitches()
     }
 
     func reform() {
@@ -472,7 +563,7 @@ final class PHSimulation {
         phaseTime = 0
 
         // Déclencheur reformation (phase C5) : koï i à 0.06 i s, échelle 0.25.
-        if glitchesEnabled && !isStill {
+        if glitchMode != .none && !isStill && !frozenStill {
             for i in fish.indices {
                 startGlitch(fishIndex: i, delay: 0.06 * Double(i), holdScale: 0.25)
             }
@@ -671,13 +762,14 @@ final class PHSimulation {
         return d
     }
 
-    /// Rayon de base des gouttes pour la géométrie donnée (couverture 36 %, pas 12u, 54 gouttes au plus).
-    private static func computeBlobBase(geometry: PHGeometry) -> CGFloat {
+    /// Rayon de base des gouttes pour la géométrie et le plafond donnés (couverture 36 %, pas 12u).
+    private static func computeBlobBase(geometry: PHGeometry, maxBlobs: Int = 64) -> CGFloat {
         let u = geometry.u
         let W = geometry.screenSize.width
         let H = geometry.screenSize.height
         let stepY = 12 * u
-        let countN = min(max(1, Int(floor((geometry.blobY1 - geometry.blobY0) / stepY)) + 1), 54)
+        let meltCap = max(1, maxBlobs - 10)
+        let countN = min(max(1, Int(floor((geometry.blobY1 - geometry.blobY0) / stepY)) + 1), meltCap)
         return sqrt(0.36 * W * H / (CGFloat(countN) * .pi))
     }
 
@@ -1314,7 +1406,7 @@ final class PHSimulation {
                 }
             }
             let isScared = fish[i].scared > 0
-            if glitchesEnabled && !isStill && (phase == .melting || phase == .oil) {
+            if glitchMode == .all && !isStill && !frozenStill && (phase == .melting || phase == .oil) {
                 if fish[i].grow > 0.98 {
                     if !fish[i].nextGlitch.isFinite {
                         fish[i].nextGlitch = time + glitchRng.uniform(6.0, 14.0)
@@ -1539,6 +1631,10 @@ enum PHCheck {
             ("tuiles-identiques", PHRenderer.tilesMatchFullScreen),
             ("glitch-declencheurs", checkGlitchDeclencheurs),
             ("glitch-rendu", PHRenderer.checkGlitchRender),
+            ("charge-depart", checkChargeDepart),
+            ("charge-niveaux", checkChargeNiveaux),
+            ("plafond-fonte", checkPlafondFonte),
+            ("plafond-montee", checkPlafondMontee),
         ]
 
         var okCount = 0
@@ -2392,6 +2488,376 @@ enum PHCheck {
                 try? FileHandle.standardError.write(contentsOf: data)
             }
         }
+        return nil
+    }
+
+    // 25. charge-depart : règles de niveau de départ sans écran (D6, F2) et AIQUOTAEDGE_PAUSE_LEVEL
+    private static func checkChargeDepart() -> String? {
+        let pixels6K = 6144.0 * 3456.0
+        let lvlM46K = PHLoad.startLevel(
+            supportsApple9: true,
+            pixels: pixels6K,
+            reducedMotion: false,
+            lowPowerMode: false,
+            thermalState: .nominal
+        )
+        guard lvlM46K == 0 else {
+            return "M4 + 6K (21,2 M px) : niveau \(lvlM46K) (attendu 0)"
+        }
+
+        let lvlOver22M = PHLoad.startLevel(
+            supportsApple9: true,
+            pixels: 25_000_000.0,
+            reducedMotion: false,
+            lowPowerMode: false,
+            thermalState: .nominal
+        )
+        guard lvlOver22M == 1 else {
+            return "apple9 + 25 M px : niveau \(lvlOver22M) (attendu 1)"
+        }
+
+        let lvlM1 = PHLoad.startLevel(
+            supportsApple9: false,
+            pixels: 2560.0 * 1600.0,
+            reducedMotion: false,
+            lowPowerMode: false,
+            thermalState: .nominal
+        )
+        guard lvlM1 == 1 else {
+            return "non-apple9 (M1) : niveau \(lvlM1) (attendu 1)"
+        }
+
+        let lvlReduced = PHLoad.startLevel(
+            supportsApple9: true,
+            pixels: pixels6K,
+            reducedMotion: true,
+            lowPowerMode: false,
+            thermalState: .nominal
+        )
+        let lvlLowPower = PHLoad.startLevel(
+            supportsApple9: true,
+            pixels: pixels6K,
+            reducedMotion: false,
+            lowPowerMode: true,
+            thermalState: .nominal
+        )
+        let lvlSerious = PHLoad.startLevel(
+            supportsApple9: true,
+            pixels: pixels6K,
+            reducedMotion: false,
+            lowPowerMode: false,
+            thermalState: .serious
+        )
+        let lvlCritical = PHLoad.startLevel(
+            supportsApple9: true,
+            pixels: pixels6K,
+            reducedMotion: false,
+            lowPowerMode: false,
+            thermalState: .critical
+        )
+        guard lvlReduced == 4 && lvlLowPower == 4 && lvlSerious == 4 && lvlCritical == 4 else {
+            return "départ niveau 4 en échec : reduced=\(lvlReduced), lowPower=\(lvlLowPower), serious=\(lvlSerious), critical=\(lvlCritical)"
+        }
+
+        guard PHLoad.forcedLevelFromEnvironment(["AIQUOTAEDGE_PAUSE_LEVEL": "2"]) == 2,
+              PHLoad.forcedLevelFromEnvironment(["AIQUOTAEDGE_PAUSE_LEVEL": "0"]) == 0,
+              PHLoad.forcedLevelFromEnvironment(["AIQUOTAEDGE_PAUSE_LEVEL": "9"]) == nil,
+              PHLoad.forcedLevelFromEnvironment(["AIQUOTAEDGE_PAUSE_LEVEL": "abc"]) == nil,
+              PHLoad.forcedLevelFromEnvironment([:]) == nil
+        else {
+            return "lecture AIQUOTAEDGE_PAUSE_LEVEL invalide"
+        }
+        return nil
+    }
+
+    // 26. charge-niveaux : montée GPU / intervalle / thermique, descente 20 s, niveau 4 définitif, échec mesure GPU
+    private static func checkChargeNiveaux() -> String? {
+        let stepDt = 0.1
+        let expected = 1.0 / 30.0
+
+        // (a) Montée sur moyenne GPU > 2,0 ms sur 2 s, au plus un niveau toutes les 2 s.
+        let loadGPU = PHLoad(startLevel: 0, startTime: 0)
+        var t = 0.0
+        for _ in 0..<19 {
+            loadGPU.recordGPUDurationMs(2.5, at: t)
+            if let ch = loadGPU.recordFrame(now: t, frameInterval: expected, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .nominal) {
+                return "(a) montée trop tôt à t=\(String(format: "%.2f", t)) s : \(ch.logLine)"
+            }
+            t += stepDt
+        }
+        // À t = 2.0 s : montée 0 -> 1.
+        t = 2.0
+        loadGPU.recordGPUDurationMs(2.5, at: t)
+        let ch1 = loadGPU.recordFrame(now: t, frameInterval: expected, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .nominal)
+        guard ch1?.from == 0 && ch1?.to == 1 && loadGPU.level == 1 else {
+            return "(a) montée 0->1 attendue à 2,0 s (niveau=\(loadGPU.level))"
+        }
+        // Pendant les 1,9 s suivantes : pas de seconde montée.
+        for k in 1...19 {
+            let tk = 2.0 + Double(k) * stepDt
+            loadGPU.recordGPUDurationMs(2.5, at: tk)
+            if let ch = loadGPU.recordFrame(now: tk, frameInterval: expected, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .nominal) {
+                return "(a) seconde montée trop tôt à t=\(String(format: "%.2f", tk)) s : \(ch.logLine)"
+            }
+        }
+        loadGPU.recordGPUDurationMs(2.5, at: 4.0)
+        let ch2 = loadGPU.recordFrame(now: 4.0, frameInterval: expected, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .nominal)
+        guard ch2?.from == 1 && ch2?.to == 2 && loadGPU.level == 2 else {
+            return "(a) montée 1->2 attendue à 4,0 s (niveau=\(loadGPU.level))"
+        }
+
+        // (b) Montée sur intervalle > 1,5x l'intervalle visé sur 2 s (même avec GPU bas).
+        let loadSlow = PHLoad(startLevel: 0, startTime: 0)
+        for k in 0...20 {
+            let tk = Double(k) * stepDt
+            loadSlow.recordGPUDurationMs(0.3, at: tk)
+            _ = loadSlow.recordFrame(now: tk, frameInterval: expected * 1.8, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .nominal)
+        }
+        guard loadSlow.level == 1 else {
+            return "(b) montée cadence lente attendue (niveau=\(loadSlow.level))"
+        }
+
+        // (c) Descente après 20 s sous 0,8 ms et .nominal, jamais sous le niveau de départ (1).
+        let loadCool = PHLoad(startLevel: 1, startTime: 0)
+        for k in 0...20 {
+            let tk = Double(k) * stepDt
+            loadCool.recordGPUDurationMs(2.4, at: tk)
+            _ = loadCool.recordFrame(now: tk, frameInterval: expected, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .nominal)
+        }
+        guard loadCool.level == 2 else {
+            return "(c) précondition niveau 2 non atteinte (niveau=\(loadCool.level))"
+        }
+        // 19,5 s sous 0,8 ms : encore au niveau 2.
+        for k in 1...195 {
+            let tk = 2.0 + Double(k) * stepDt
+            loadCool.recordGPUDurationMs(0.5, at: tk)
+            _ = loadCool.recordFrame(now: tk, frameInterval: expected, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .nominal)
+        }
+        guard loadCool.level == 2 else {
+            return "(c) descente trop tôt avant 20 s (niveau=\(loadCool.level))"
+        }
+        // Atteindre 20,1 s depuis la première mesure fraîche (t = 2,1 -> 22,1 s).
+        for k in 196...205 {
+            let tk = 2.0 + Double(k) * stepDt
+            loadCool.recordGPUDurationMs(0.5, at: tk)
+            _ = loadCool.recordFrame(now: tk, frameInterval: expected, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .nominal)
+        }
+        guard loadCool.level == 1 else {
+            return "(c) descente 2->1 attendue après 20 s (niveau=\(loadCool.level))"
+        }
+        // Encore 25 s sous 0,4 ms : jamais sous le niveau de départ 1.
+        for k in 1...250 {
+            let tk = 22.5 + Double(k) * stepDt
+            loadCool.recordGPUDurationMs(0.4, at: tk)
+            _ = loadCool.recordFrame(now: tk, frameInterval: expected, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .nominal)
+        }
+        guard loadCool.level == 1 else {
+            return "(c) descendu sous le niveau de départ 1 (niveau=\(loadCool.level))"
+        }
+
+        // (d) Thermique : .fair monte d'un cran, .serious saute au 3, .critical au 4 (définitif).
+        let loadFair = PHLoad(startLevel: 0, startTime: 0)
+        for k in 0...20 {
+            let tk = Double(k) * stepDt
+            _ = loadFair.recordFrame(now: tk, frameInterval: expected, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .fair)
+        }
+        guard loadFair.level == 1 else {
+            return "(d) .fair attendu au niveau 1 (niveau=\(loadFair.level))"
+        }
+
+        let loadTherm = PHLoad(startLevel: 0, startTime: 0)
+        let chSerious = loadTherm.recordFrame(now: 0.0, frameInterval: expected, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .serious)
+        guard chSerious?.to == 3 && loadTherm.level == 3 else {
+            return "(d) .serious attendu immédiatement au niveau 3 (niveau=\(loadTherm.level))"
+        }
+        let chCrit = loadTherm.recordFrame(now: 0.1, frameInterval: expected, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .critical)
+        guard chCrit?.to == 4 && loadTherm.level == 4 else {
+            return "(d) .critical attendu immédiatement au niveau 4 (niveau=\(loadTherm.level))"
+        }
+        for k in 1...300 {
+            let tk = 0.1 + Double(k) * stepDt
+            loadTherm.recordGPUDurationMs(0.2, at: tk)
+            _ = loadTherm.recordFrame(now: tk, frameInterval: expected, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .nominal)
+        }
+        guard loadTherm.level == 4 else {
+            return "(d) niveau 4 doit rester définitif (niveau=\(loadTherm.level))"
+        }
+
+        // (e) Niveau imposé par AIQUOTAEDGE_PAUSE_LEVEL : immuable.
+        let loadForced = PHLoad(startLevel: 0, forcedLevel: 1, startTime: 0)
+        for k in 0...30 {
+            let tk = Double(k) * stepDt
+            loadForced.recordGPUDurationMs(5.0, at: tk)
+            _ = loadForced.recordFrame(now: tk, frameInterval: expected * 3.0, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .critical)
+        }
+        guard loadForced.level == 1 else {
+            return "(e) niveau imposé 1 modifié (niveau=\(loadForced.level))"
+        }
+
+        // (f) Absence totale de temps GPU : le niveau reste où il est (ni montée GPU ni descente).
+        let loadNoGPU = PHLoad(startLevel: 0, startTime: 0)
+        // Monter au niveau 1 via .fair puis repasser en .nominal sans aucune mesure GPU.
+        for k in 0...20 {
+            _ = loadNoGPU.recordFrame(now: Double(k) * stepDt, frameInterval: expected, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .fair)
+        }
+        guard loadNoGPU.level == 1 else {
+            return "(f) précondition niveau 1 non atteinte (niveau=\(loadNoGPU.level))"
+        }
+        for k in 1...300 {
+            let tk = 2.0 + Double(k) * stepDt
+            if let ch = loadNoGPU.recordFrame(now: tk, frameInterval: expected, expectedInterval: expected, stepMs: 0.1, sortMs: 0.1, thermalState: .nominal) {
+                return "(f) changement sans mesure GPU : \(ch.logLine)"
+            }
+        }
+        guard loadNoGPU.level == 1 else {
+            return "(f) niveau modifié sans mesure GPU (niveau=\(loadNoGPU.level))"
+        }
+
+        return nil
+    }
+
+    // 27. plafond-fonte : countN = min(..., plafond - 10) selon le niveau (54 / 38 / 22), blobBase recalculé (couverture 36 %)
+    private static func checkPlafondFonte() -> String? {
+        // Panneau haut (8 services, sans sessions) pour dépasser 54 gouttes brutes à la fonte.
+        let tallLayout = EdgeLayout(s: 0.9, n: 8, edge: .right, sessions: false)
+        let tallGeom = PHGeometry.virtual(screen: CGSize(width: 1512, height: 982), layout: tallLayout)
+
+        func runMelt(level: Int) -> (sim: PHSimulation, mobileAtMelt: Int) {
+            let cfg = PHLoadConfig.forLevel(level)
+            let sim = PHSimulation(
+                geometry: tallGeom,
+                providers: defaultProviders,
+                seed: 42,
+                still: false,
+                glitchesEnabled: cfg.glitchMode != .none,
+                maxBlobs: cfg.maxBlobs
+            )
+            sim.applyLoadSettings(
+                maxBlobs: cfg.maxBlobs,
+                shedCap: cfg.shedCap,
+                spontaneousShedding: cfg.spontaneousShedding,
+                glitchMode: cfg.glitchMode
+            )
+            sim.melt()
+            let mobile = sim.blobs.filter { !$0.fixed }.count
+            return (sim, mobile)
+        }
+
+        let r0 = runMelt(level: 0)
+        let r1 = runMelt(level: 1)
+        let r3 = runMelt(level: 3)
+
+        guard r0.mobileAtMelt == 54 && r0.sim.blobs.count <= 64 else {
+            return "niveau 0 : mobiles=\(r0.mobileAtMelt) (attendu 54), total=\(r0.sim.blobs.count)"
+        }
+        guard r1.mobileAtMelt == 38 && r1.sim.blobs.count <= 48 else {
+            return "niveau 1 : mobiles=\(r1.mobileAtMelt) (attendu 38), total=\(r1.sim.blobs.count)"
+        }
+        guard r3.mobileAtMelt == 22 && r3.sim.blobs.count <= 32 else {
+            return "niveau 3 : mobiles=\(r3.mobileAtMelt) (attendu 22), total=\(r3.sim.blobs.count)"
+        }
+
+        // Vérifie que la couverture 36 % est conservée (countN * blobBase^2 identique à 0,1 % près).
+        let area0 = Double(r0.mobileAtMelt) * Double(r0.sim.blobBase * r0.sim.blobBase)
+        let area1 = Double(r1.mobileAtMelt) * Double(r1.sim.blobBase * r1.sim.blobBase)
+        let area3 = Double(r3.mobileAtMelt) * Double(r3.sim.blobBase * r3.sim.blobBase)
+        guard r1.sim.blobBase > r0.sim.blobBase && r3.sim.blobBase > r1.sim.blobBase else {
+            return "blobBase non croissant : n0=\(r0.sim.blobBase), n1=\(r1.sim.blobBase), n3=\(r3.sim.blobBase)"
+        }
+        guard relativeDiff(area0, area1) <= 0.001 && relativeDiff(area0, area3) <= 0.001 else {
+            return "couverture 36 % non conservée : a0=\(area0), a1=\(area1), a3=\(area3)"
+        }
+
+        // Après 15 s d'huile au niveau 3 (billes spontanées coupées), le plafond de 32 gouttes tient.
+        advance(r3.sim, seconds: 2.8 + 15.0)
+        guard r3.sim.blobs.count <= 32 else {
+            return "niveau 3 après 15 s : total=\(r3.sim.blobs.count) > 32"
+        }
+        return nil
+    }
+
+    // 28. plafond-montee : fusion des plus petites gouttes jusqu'au plafond à la montée + glitch par niveau
+    private static func checkPlafondMontee() -> String? {
+        let tallLayout = EdgeLayout(s: 0.9, n: 8, edge: .right, sessions: false)
+        let tallGeom = PHGeometry.virtual(screen: CGSize(width: 1512, height: 982), layout: tallLayout)
+        let sim = PHSimulation(geometry: tallGeom, providers: defaultProviders, seed: 42, still: false, maxBlobs: 64)
+        sim.melt()
+        advance(sim, seconds: 2.8 + 10.0)
+
+        let beforeCount = sim.blobs.count
+        guard beforeCount > 48 else {
+            return "précondition niveau 0 : seulement \(beforeCount) gouttes (attendu > 48)"
+        }
+        let areaBefore = mobileArea(sim)
+        let anchorsBefore = sim.blobs.filter(\.fixed).count
+
+        // Montée 0 -> 1 : fusion jusqu'à 48 gouttes, aire conservée.
+        let cfg1 = PHLoadConfig.forLevel(1)
+        sim.applyLoadSettings(
+            maxBlobs: cfg1.maxBlobs,
+            shedCap: cfg1.shedCap,
+            spontaneousShedding: cfg1.spontaneousShedding,
+            glitchMode: cfg1.glitchMode
+        )
+        let areaAfter1 = mobileArea(sim)
+        guard sim.blobs.count <= 48 && sim.blobs.filter(\.fixed).count == anchorsBefore else {
+            return "montée niveau 1 : total=\(sim.blobs.count), ancres=\(sim.blobs.filter(\.fixed).count)"
+        }
+        guard relativeDiff(areaBefore, areaAfter1) <= 0.001 else {
+            return "montée niveau 1 : aire non conservée (écart \(String(format: "%.4f", relativeDiff(areaBefore, areaAfter1) * 100))%)"
+        }
+
+        // Montée 1 -> 3 : fusion jusqu'à 32 gouttes, aire conservée, billes spontanées coupées.
+        let cfg3 = PHLoadConfig.forLevel(3)
+        sim.applyLoadSettings(
+            maxBlobs: cfg3.maxBlobs,
+            shedCap: cfg3.shedCap,
+            spontaneousShedding: cfg3.spontaneousShedding,
+            glitchMode: cfg3.glitchMode
+        )
+        let areaAfter3 = mobileArea(sim)
+        guard sim.blobs.count <= 32 && sim.blobs.filter(\.fixed).count == anchorsBefore else {
+            return "montée niveau 3 : total=\(sim.blobs.count), ancres=\(sim.blobs.filter(\.fixed).count)"
+        }
+        guard relativeDiff(areaBefore, areaAfter3) <= 0.001 else {
+            return "montée niveau 3 : aire non conservée (écart \(String(format: "%.4f", relativeDiff(areaBefore, areaAfter3) * 100))%)"
+        }
+
+        // Niveau 3 : aucun glitch au hasard ni en panique, mais la reformation en déclenche.
+        sim.clearGlitches()
+        for _ in 0..<Int((40.0 / dt).rounded()) {
+            sim.step(dt: dt, mouse: sim.fish.first?.p, mouseVelocity: .zero, buttonDown: false)
+            if sim.blobs.count > 32 {
+                return "niveau 3 : dépassement du plafond (\(sim.blobs.count) > 32)"
+            }
+            if sim.fish.contains(where: { $0.glitchStart.isFinite }) {
+                return "niveau 3 : glitch hasard ou panique déclenché en huile"
+            }
+        }
+        sim.reform()
+        guard sim.fish.allSatisfy({ $0.glitchStart.isFinite }) else {
+            return "niveau 3 : glitch de reformation non déclenché"
+        }
+
+        // Niveau 4 : aucun glitch à la fonte ni à la reformation.
+        let sim4 = makeSim(seed: 42)
+        let cfg4 = PHLoadConfig.forLevel(4)
+        sim4.applyLoadSettings(
+            maxBlobs: cfg4.maxBlobs,
+            shedCap: cfg4.shedCap,
+            spontaneousShedding: cfg4.spontaneousShedding,
+            glitchMode: cfg4.glitchMode
+        )
+        sim4.melt()
+        advance(sim4, seconds: 3.0)
+        if sim4.fish.contains(where: { $0.glitchStart.isFinite }) {
+            return "niveau 4 : glitch déclenché à la fonte"
+        }
+        sim4.reform()
+        if sim4.fish.contains(where: { $0.glitchStart.isFinite }) {
+            return "niveau 4 : glitch déclenché à la reformation"
+        }
+
         return nil
     }
 }

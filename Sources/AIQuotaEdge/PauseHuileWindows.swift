@@ -145,6 +145,10 @@ final class PHAnchorState: ObservableObject {
     @Published var hovered: Bool = false
     @Published var haloVisible: Bool = true
     @Published var fallbackOpacity: Double = 1.0
+    /// Nature morte (niveau 4 ou Réduire les animations) : halo fixe à 0,3, aucun mouvement.
+    @Published var stillMode: Bool = false
+    /// Rendu en pause (inactivité 3 min, veille ou verrouillage) : coupe le TimelineView.
+    @Published var renderingPaused: Bool = false
 }
 
 private final class PHAnchorHostingView<V: View>: NSHostingView<V> {
@@ -176,20 +180,36 @@ private struct PHAnchorView: View {
         let hitD = L.ringD + 16 * L.s
 
         ZStack(alignment: .topLeading) {
-            // Halo pulsant (#F5A524) autour de l'anneau d'ancrage.
+            // Halo autour de l'anneau d'ancrage : fixe à 0,3 en nature morte, immobile en pause, pulsant sinon.
             if state.haloVisible {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                    let t = timeline.date.timeIntervalSinceReferenceDate
-                    let pulse = 0.5 + 0.5 * sin(2.2 * t)
-                    let radius = L.ringD * 0.5 + 5 * u + 2 * u * CGFloat(pulse)
-                    let opacity = state.hovered ? 0.65 : (0.12 + 0.25 * pulse)
+                if state.stillMode {
+                    let radius = L.ringD * 0.5 + 5 * u
                     Circle()
-                        .stroke(SessionInk.waiting.opacity(opacity), lineWidth: 1.5)
+                        .stroke(SessionInk.waiting.opacity(0.3), lineWidth: 1.5)
                         .frame(width: radius * 2, height: radius * 2)
-                        .animation(.easeOut(duration: 0.16), value: state.hovered)
+                        .position(x: cx, y: cy)
+                        .allowsHitTesting(false)
+                } else if state.renderingPaused {
+                    let radius = L.ringD * 0.5 + 5 * u
+                    Circle()
+                        .stroke(SessionInk.waiting.opacity(state.hovered ? 0.65 : 0.25), lineWidth: 1.5)
+                        .frame(width: radius * 2, height: radius * 2)
+                        .position(x: cx, y: cy)
+                        .allowsHitTesting(false)
+                } else {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                        let t = timeline.date.timeIntervalSinceReferenceDate
+                        let pulse = 0.5 + 0.5 * sin(2.2 * t)
+                        let radius = L.ringD * 0.5 + 5 * u + 2 * u * CGFloat(pulse)
+                        let opacity = state.hovered ? 0.65 : (0.12 + 0.25 * pulse)
+                        Circle()
+                            .stroke(SessionInk.waiting.opacity(opacity), lineWidth: 1.5)
+                            .frame(width: radius * 2, height: radius * 2)
+                            .animation(.easeOut(duration: 0.16), value: state.hovered)
+                    }
+                    .position(x: cx, y: cy)
+                    .allowsHitTesting(false)
                 }
-                .position(x: cx, y: cy)
-                .allowsHitTesting(false)
             }
 
             // Bouton d'ancrage cliquable : anneau des sessions en direct, ou goutte si sessions masquées.
@@ -217,12 +237,12 @@ private struct PHAnchorView: View {
             .position(x: cx, y: cy)
             .accessibilityLabel("Reprendre : reformer le panneau")
 
-            // Libellé « reprendre » au survol, fondu 0,16 s.
+            // Libellé « reprendre » au survol, fondu 0,16 s (0,15 s en nature morte).
             Text("reprendre")
                 .font(.system(size: 11 * L.s, weight: .medium))
                 .foregroundStyle(Color.white.opacity(0.90))
                 .opacity(state.hovered && state.haloVisible ? 1 : 0)
-                .animation(.easeOut(duration: 0.16), value: state.hovered)
+                .animation(.easeOut(duration: state.stillMode ? 0.15 : 0.16), value: state.hovered)
                 .position(x: cx, y: cy + L.ringD * 0.5 + 19 * L.s)
                 .allowsHitTesting(false)
         }
@@ -290,10 +310,13 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
 
     private let edge: EdgePanelController
     private let onFinished: () -> Void
+    private let screenSize: CGSize
 
     private let commandQueue: MTLCommandQueue
     private let renderer: PHRenderer
     private let sim: PHSimulation
+    private let load: PHLoad
+    private let machineInfo: PHMachineInfo
 
     private let overlayWindow: PHOverlayWindow
     private let overlayContentView: PHOverlayContentView
@@ -306,12 +329,23 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
     private let anchorState = PHAnchorState()
     private let anchorWindow: PHAnchorWindow
 
-    /// Niveau 0 (phase E) : 1 pixel par point, tuiles, 60 i/s pendant le jeu, 30 i/s sinon.
-    private let pixelsPerPoint: CGFloat = 1.0
+    /// Densité courante en pixels par point, pilotée par PHLoad (1,0 aux niveaux 0-1, 0,5 aux niveaux 2-3).
+    private var pixelsPerPoint: CGFloat
+    /// Cadence demandée sur l'image précédente, pour comparer l'intervalle réel à l'intervalle visé.
+    private var lastTargetFPS: Int
 
     private var monitors: [Any] = []
     private var screenObserver: NSObjectProtocol?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
     private var bag = Set<AnyCancellable>()
+
+    private var idleResumeTimer: Timer?
+    private var logTimer: Timer?
+    private var pausedForIdle = false
+    private var pausedMouseLocation: NSPoint = .zero
+    private var screensAsleep = false
+    private var sessionLocked = false
 
     private var lastFrameTime: CFTimeInterval?
     private var lastMouse: CGPoint?
@@ -328,6 +362,13 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
     private var reformingRequested = false
     private var reverseFadeStarted = false
     private var isEnded = false
+
+    private var isStillActive: Bool { load.config.isStill }
+    private var isSystemPaused: Bool { screensAsleep || sessionLocked }
+
+    deinit {
+        PauseHuile.log("libéré")
+    }
 
     init?(edge: EdgePanelController, onFinished: @escaping () -> Void) {
         guard !NSScreen.screens.isEmpty else {
@@ -350,6 +391,14 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
         let screenFrame = screen.frame
         let retracted = edge.state.retracted
 
+        let naturalStart = PHLoad.startLevel(device: device, screen: screen)
+        let forcedLevel = PHLoad.forcedLevelFromEnvironment()
+        let effectiveStart = forcedLevel ?? naturalStart
+        let machineInfo = PHLoad.machineInfo(device: device, screen: screen, startLevel: effectiveStart)
+        let load = PHLoad(startLevel: effectiveStart, forcedLevel: forcedLevel)
+        let initialConfig = load.config
+        let startStill = initialConfig.isStill
+
         let prefs = Prefs.shared
         let store = UsageStore.shared
         let providers = prefs.activeProviders
@@ -364,16 +413,30 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
             geometry: geometry,
             providers: providers,
             seed: seed,
-            still: false,
-            glitchesEnabled: !Motion.reduced
+            still: startStill,
+            glitchesEnabled: initialConfig.glitchMode != .none,
+            maxBlobs: initialConfig.maxBlobs
         )
-        sim.melt()
+        sim.applyLoadSettings(
+            maxBlobs: initialConfig.maxBlobs,
+            shedCap: initialConfig.shedCap,
+            spontaneousShedding: initialConfig.spontaneousShedding,
+            glitchMode: initialConfig.glitchMode
+        )
+        if !startStill {
+            sim.melt()
+        }
 
         self.edge = edge
         self.onFinished = onFinished
+        self.screenSize = screenFrame.size
         self.commandQueue = queue
         self.renderer = renderer
         self.sim = sim
+        self.load = load
+        self.machineInfo = machineInfo
+        self.pixelsPerPoint = initialConfig.pixelsPerPoint
+        self.lastTargetFPS = max(1, initialConfig.activeFPS)
 
         // Fenêtre de superposition et vue de contenu.
         let overlay = PHOverlayWindow(screen: screen)
@@ -382,7 +445,7 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
         contentView.autoresizingMask = [.width, .height]
         overlay.contentView = contentView
 
-        // 1. Bas : vue Metal en tuiles (1 px/pt au niveau 0).
+        // 1. Bas : vue Metal en tuiles (densité et cadence du niveau courant).
         let mtk = MTKView(frame: contentBounds, device: device)
         mtk.autoresizingMask = [.width, .height]
         mtk.colorPixelFormat = .bgra8Unorm
@@ -390,10 +453,10 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
         mtk.framebufferOnly = true
         mtk.autoResizeDrawable = false
         mtk.drawableSize = CGSize(
-            width: max(1, (screenFrame.width * pixelsPerPoint).rounded()),
-            height: max(1, (screenFrame.height * pixelsPerPoint).rounded())
+            width: max(1, (screenFrame.width * initialConfig.pixelsPerPoint).rounded()),
+            height: max(1, (screenFrame.height * initialConfig.pixelsPerPoint).rounded())
         )
-        mtk.preferredFramesPerSecond = 60
+        mtk.preferredFramesPerSecond = max(1, initialConfig.activeFPS)
         mtk.isPaused = true
         mtk.enableSetNeedsDisplay = false
         mtk.layer?.isOpaque = false
@@ -456,6 +519,11 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
 
         super.init()
 
+        anchorState.stillMode = startStill
+        screensAsleep = PauseHuileGuard.screensAsleep
+        sessionLocked = PauseHuileGuard.isScreenLocked()
+        anchorState.renderingPaused = isSystemPaused
+
         // Chargement des textures mipmappées des koïs une fois pour toute la pause.
         renderer.loadKoiTextures(for: providers, commandQueue: queue)
 
@@ -478,6 +546,7 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
                 fishContainer.addSublayer(fishLayer.layer)
             }
         }
+        updateLabelsVisibility()
         syncFishLayers()
 
         overlayContentView.onMouseDown = { [weak self] in self?.handleMouseDown() }
@@ -487,26 +556,39 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
         mtkView.delegate = self
         installMonitors()
         installAbortObservers()
+        installSystemPauseObservers()
     }
 
     // MARK: Cycle de vie
 
-    /// Affiche la superposition, dessine la première image au repos et lance le fondu croisé de 0,12 s.
+    /// Affiche la superposition, dessine la première image et lance le fondu croisé (0,12 s ou 0,15 s en nature morte).
     func start() {
         guard !isEnded else { return }
+
+        PauseHuile.log(machineInfo.logLine)
+        PauseHuile.log("début")
+
+        if PauseHuile.logEnabled {
+            let t = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.emitLoadLog() }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            logTimer = t
+        }
 
         overlayWindow.alphaValue = 0
         anchorWindow.alphaValue = 0
         overlayWindow.orderFrontRegardless()
         anchorWindow.orderFrontRegardless()
 
-        // Première image au repos (colAmt = 1, sheen = 0) avant le fondu croisé, puis boucle active.
+        // Première image avant le fondu croisé, puis boucle active hors nature morte et hors veille/verrouillage.
         mtkView.draw()
-        mtkView.isPaused = false
+        mtkView.isPaused = isStillActive || isSystemPaused
 
+        let fadeDuration: TimeInterval = isStillActive ? 0.15 : 0.12
         let panelWasVisible = edge.panel.isVisible
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.12
+            ctx.duration = fadeDuration
             ctx.timingFunction = CAMediaTimingFunction(name: .linear)
             overlayWindow.animator().alphaValue = 1
             anchorWindow.animator().alphaValue = 1
@@ -522,11 +604,9 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
                 }
             }
         })
-
-        PauseHuile.log("début")
     }
 
-    /// Demande la fin de la pause : reformation animée (clic sur l'anneau) ou abandon immédiat.
+    /// Demande la fin de la pause : reformation animée (ou fondu 0,15 s en nature morte) ou abandon immédiat.
     func stop(animated: Bool, reason: String) {
         guard !isEnded else { return }
         if !animated {
@@ -546,6 +626,16 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
         overlayWindow.ignoresMouseEvents = true
         lastMouseMoveTime = CACurrentMediaTime()
 
+        if isStillActive {
+            beginReverseCrossFade(duration: 0.15)
+            return
+        }
+
+        if pausedForIdle {
+            resumeFromIdle()
+        } else if !isSystemPaused {
+            mtkView.isPaused = false
+        }
         sim.reform()
     }
 
@@ -571,6 +661,10 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
         guard !isEnded else { return }
         isEnded = true
 
+        stopIdleResumeTimer()
+        logTimer?.invalidate()
+        logTimer = nil
+
         mtkView.isPaused = true
         mtkView.delegate = nil
         mtkView.removeFromSuperview()
@@ -580,6 +674,16 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
             NotificationCenter.default.removeObserver(obs)
             screenObserver = nil
         }
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers {
+            wsCenter.removeObserver(obs)
+        }
+        workspaceObservers.removeAll()
+        let distCenter = DistributedNotificationCenter.default()
+        for obs in distributedObservers {
+            distCenter.removeObserver(obs)
+        }
+        distributedObservers.removeAll()
         bag.removeAll()
 
         clearGesture()
@@ -609,11 +713,24 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
     func draw(in view: MTKView) {
         guard !isEnded else { return }
 
+        if isStillActive {
+            updateLabelsVisibility()
+            syncFishLayers()
+            updateMouseCaptureAndCursor(mouse: sim.geometry.mouseToScreen(NSEvent.mouseLocation))
+            renderCurrentFrame(in: view, trackLoad: false)
+            view.isPaused = true
+            return
+        }
+
         let now = CACurrentMediaTime()
+        let rawInterval: Double?
         let dt: Double
         if let prev = lastFrameTime {
-            dt = min(max(now - prev, 0), 1.0 / 20.0)
+            let elapsed = max(now - prev, 0)
+            rawInterval = elapsed > 0 ? elapsed : nil
+            dt = min(elapsed, 1.0 / 20.0)
         } else {
+            rawInterval = nil
             dt = 0
         }
         lastFrameTime = now
@@ -621,8 +738,12 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
         let mouse = sim.geometry.mouseToScreen(NSEvent.mouseLocation)
         updateMouseVelocity(mouse: mouse, dt: dt, now: now)
 
+        var stepMs: Double = 0
         if dt > 0 {
+            let t0 = DispatchTime.now().uptimeNanoseconds
             sim.step(dt: dt, mouse: mouse, mouseVelocity: mouseVelocity, buttonDown: isButtonDown)
+            let t1 = DispatchTime.now().uptimeNanoseconds
+            stepMs = Double(t1 >= t0 ? t1 - t0 : 0) / 1_000_000.0
         }
 
         // Vérifie si une goutte attrapée a disparu ou si la phase ne permet plus le jeu.
@@ -634,9 +755,22 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
             clearGesture()
         }
 
-        // Cadence niveau 0 : 60 i/s pendant le jeu (souris en mouvement depuis < 2 s ou goutte attrapée), 30 i/s sinon.
-        let isPlaying = (mouse != nil && (now - lastMouseMoveTime) < 2.0) || grabbedBlobId != nil
-        let targetFPS = isPlaying ? 60 : 30
+        // Ralenti après 60 s sans souris (10 i/s) et arrêt après 3 min en phase huile.
+        let sinceMove = now - lastMouseMoveTime
+        let inIdleOil = sim.phase == .oil && grabbedBlobId == nil && pendingClick == nil && !reformingRequested
+        if inIdleOil && sinceMove >= 180.0 {
+            enterIdlePause()
+            return
+        }
+
+        let cfg = load.config
+        let targetFPS: Int
+        if inIdleOil && sinceMove >= 60.0 {
+            targetFPS = min(max(cfg.idleFPS, 1), 10)
+        } else {
+            let isPlaying = (mouse != nil && sinceMove < 2.0) || grabbedBlobId != nil
+            targetFPS = max(1, isPlaying ? cfg.activeFPS : cfg.idleFPS)
+        }
         if view.preferredFramesPerSecond != targetFPS {
             view.preferredFramesPerSecond = targetFPS
         }
@@ -647,23 +781,166 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
 
         // Fondu croisé inverse à la fin de la reformation (1,7 à 1,82 s).
         if !reverseFadeStarted && ((sim.phase == .reforming && sim.phaseTime >= 1.7) || sim.phase == .finished) {
-            beginReverseCrossFade()
+            beginReverseCrossFade(duration: 0.12)
         }
 
+        let expectedInterval: Double? = rawInterval != nil ? (1.0 / Double(max(lastTargetFPS, 1))) : nil
+        lastTargetFPS = targetFPS
+
+        if renderCurrentFrame(in: view, trackLoad: true) {
+            let change = load.recordFrame(
+                now: now,
+                frameInterval: rawInterval,
+                expectedInterval: expectedInterval,
+                stepMs: stepMs,
+                sortMs: renderer.lastSortMs,
+                thermalState: ProcessInfo.processInfo.thermalState
+            )
+            if let change {
+                applyLevelChange(change)
+            }
+        }
+    }
+
+    @discardableResult
+    private func renderCurrentFrame(in view: MTKView, trackLoad: Bool) -> Bool {
         guard let pass = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
               let cmd = commandQueue.makeCommandBuffer()
         else {
-            return
+            return false
         }
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         renderer.encode(pass: pass, commandBuffer: cmd, sim: sim, pixelsPerPoint: pixelsPerPoint)
+        if trackLoad {
+            load.attachCompletedHandler(to: cmd)
+        }
         cmd.present(drawable)
         cmd.commit()
+        return true
     }
 
-    private func beginReverseCrossFade() {
+    private func applyLevelChange(_ change: PHLevelChange) {
+        PauseHuile.log(change.logLine)
+        let cfg = load.config
+        sim.applyLoadSettings(
+            maxBlobs: cfg.maxBlobs,
+            shedCap: cfg.shedCap,
+            spontaneousShedding: cfg.spontaneousShedding,
+            glitchMode: cfg.glitchMode
+        )
+
+        if cfg.isStill {
+            clearGesture()
+            sim.freezeStill()
+            stopIdleResumeTimer()
+            pausedForIdle = false
+            anchorState.stillMode = true
+            anchorState.renderingPaused = false
+            overlayWindow.ignoresMouseEvents = true
+            updateMouseCaptureAndCursor(mouse: sim.geometry.mouseToScreen(NSEvent.mouseLocation))
+            mtkView.isPaused = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isEnded else { return }
+                self.mtkView.draw()
+            }
+            return
+        }
+
+        if abs(pixelsPerPoint - cfg.pixelsPerPoint) > 1e-3 {
+            pixelsPerPoint = cfg.pixelsPerPoint
+            mtkView.drawableSize = CGSize(
+                width: max(1, (screenSize.width * pixelsPerPoint).rounded()),
+                height: max(1, (screenSize.height * pixelsPerPoint).rounded())
+            )
+        }
+
+        let now = CACurrentMediaTime()
+        let sinceMove = now - lastMouseMoveTime
+        let inIdleOil = sim.phase == .oil && grabbedBlobId == nil && pendingClick == nil && !reformingRequested
+        let newFPS: Int
+        if inIdleOil && sinceMove >= 60.0 {
+            newFPS = min(max(cfg.idleFPS, 1), 10)
+        } else {
+            let mouse = sim.geometry.mouseToScreen(NSEvent.mouseLocation)
+            let isPlaying = (mouse != nil && sinceMove < 2.0) || grabbedBlobId != nil
+            newFPS = max(1, isPlaying ? cfg.activeFPS : cfg.idleFPS)
+        }
+        if mtkView.preferredFramesPerSecond != newFPS {
+            mtkView.preferredFramesPerSecond = newFPS
+        }
+        lastTargetFPS = newFPS
+    }
+
+    private func emitLoadLog() {
+        guard !isEnded else { return }
+        let line = load.consumeLogLine(
+            now: CACurrentMediaTime(),
+            blobCount: sim.blobs.count,
+            thermalState: ProcessInfo.processInfo.thermalState
+        )
+        PauseHuile.log(line)
+    }
+
+    private func enterIdlePause() {
+        guard !pausedForIdle else { return }
+        pausedForIdle = true
+        pausedMouseLocation = NSEvent.mouseLocation
+        mtkView.isPaused = true
+        lastFrameTime = nil
+        anchorState.renderingPaused = true
+        stopIdleResumeTimer()
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkIdleResume() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        idleResumeTimer = t
+    }
+
+    private func checkIdleResume() {
+        guard !isEnded, pausedForIdle, !isSystemPaused, !isStillActive else { return }
+        if NSEvent.mouseLocation != pausedMouseLocation {
+            resumeFromIdle()
+        }
+    }
+
+    private func resumeFromIdle() {
+        guard !isEnded, pausedForIdle else { return }
+        pausedForIdle = false
+        stopIdleResumeTimer()
+        let now = CACurrentMediaTime()
+        lastMouseMoveTime = now
+        lastFrameTime = nil
+        load.resetTimingAfterPause(at: now)
+        if !isSystemPaused && !isStillActive {
+            anchorState.renderingPaused = false
+            mtkView.isPaused = false
+        }
+    }
+
+    private func stopIdleResumeTimer() {
+        idleResumeTimer?.invalidate()
+        idleResumeTimer = nil
+    }
+
+    private func updateSystemPause() {
+        guard !isEnded else { return }
+        if isSystemPaused {
+            mtkView.isPaused = true
+            lastFrameTime = nil
+            anchorState.renderingPaused = true
+        } else if !isStillActive && !pausedForIdle {
+            lastFrameTime = nil
+            load.resetTimingAfterPause(at: CACurrentMediaTime())
+            anchorState.renderingPaused = false
+            mtkView.isPaused = false
+        } else {
+            anchorState.renderingPaused = pausedForIdle
+        }
+    }
+
+    private func beginReverseCrossFade(duration: TimeInterval) {
         reverseFadeStarted = true
         let showPanel = Prefs.shared.panelVisible
         if showPanel {
@@ -671,7 +948,7 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
             edge.panel.orderFrontRegardless()
         }
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.12
+            ctx.duration = duration
             ctx.timingFunction = CAMediaTimingFunction(name: .linear)
             if showPanel {
                 edge.panel.animator().alphaValue = 1
@@ -738,6 +1015,9 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
 
     private func handlePointerMove() {
         guard !isEnded else { return }
+        if pausedForIdle && !isSystemPaused && !isStillActive {
+            resumeFromIdle()
+        }
         let mouse = sim.geometry.mouseToScreen(NSEvent.mouseLocation)
         if mouse != nil {
             lastMouseMoveTime = CACurrentMediaTime()
@@ -747,7 +1027,7 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
 
     private func updateMouseCaptureAndCursor(mouse: CGPoint?) {
         guard !isEnded else { return }
-        let interactive = sim.phase == .melting || sim.phase == .oil
+        let interactive = !reformingRequested && (sim.phase == .melting || sim.phase == .oil)
 
         let c = sim.geometry.anchorCenter
         let anchorHitR = sim.geometry.layout.ringD * 0.5 + 8 * sim.geometry.layout.s
@@ -761,6 +1041,13 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
         anchorWindow.ignoresMouseEvents = !overAnchor
         if anchorState.hovered != overAnchor {
             anchorState.hovered = overAnchor
+        }
+
+        // En nature morte (niveau 4), aucune capture de souris hors de l'anneau d'ancrage (F2).
+        if isStillActive {
+            overlayWindow.ignoresMouseEvents = true
+            setCursor(overAnchor ? .pointingHand : nil)
+            return
         }
 
         let holdingBlob = grabbedBlobId != nil || pendingClick != nil
@@ -786,7 +1073,7 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
     }
 
     private func handleMouseDown() {
-        guard !isEnded, sim.phase == .melting || sim.phase == .oil else { return }
+        guard !isEnded, !isStillActive, sim.phase == .melting || sim.phase == .oil else { return }
         guard let m = sim.geometry.mouseToScreen(NSEvent.mouseLocation) else { return }
         guard let id = sim.pick(at: m),
               let blob = sim.blobs.first(where: { $0.id == id })
@@ -922,5 +1209,62 @@ final class PauseHuileController: NSObject, MTKViewDelegate {
                 self?.abort(reason: "réglage désactivé", restorePanel: true)
             }
             .store(in: &bag)
+    }
+
+    /// Met le rendu en pause dès que les écrans s'éteignent ou que la session est verrouillée, puis reprend au retour.
+    private func installSystemPauseObservers() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let sleepNames: [NSNotification.Name] = [
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.willSleepNotification,
+        ]
+        for name in sleepNames {
+            let obs = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.screensAsleep = true
+                    self?.updateSystemPause()
+                }
+            }
+            workspaceObservers.append(obs)
+        }
+
+        let wakeNames: [NSNotification.Name] = [
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.didWakeNotification,
+        ]
+        for name in wakeNames {
+            let obs = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.screensAsleep = false
+                    self?.updateSystemPause()
+                }
+            }
+            workspaceObservers.append(obs)
+        }
+
+        let distCenter = DistributedNotificationCenter.default()
+        let lockObs = distCenter.addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.sessionLocked = true
+                self?.updateSystemPause()
+            }
+        }
+        distributedObservers.append(lockObs)
+
+        let unlockObs = distCenter.addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.sessionLocked = false
+                self?.updateSystemPause()
+            }
+        }
+        distributedObservers.append(unlockObs)
     }
 }

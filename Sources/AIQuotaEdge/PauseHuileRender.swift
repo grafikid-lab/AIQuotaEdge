@@ -276,6 +276,8 @@ final class PHTiles {
 
     private(set) var lastNonEmptyCount: Int = 0
     private(set) var lastTotalTiles: Int = 0
+    /// Durée CPU du tri des tuiles de la dernière image (ms), hors attente du sémaphore GPU.
+    private(set) var lastSortMs: Double = 0
 
     init(device: MTLDevice) {
         self.device = device
@@ -289,6 +291,7 @@ final class PHTiles {
         commandBuffer: MTLCommandBuffer
     ) -> Prepared? {
         guard screenSize.width > 0 && screenSize.height > 0 else { return nil }
+        let t0 = DispatchTime.now().uptimeNanoseconds
         let cols = max(1, Int(ceil(screenSize.width / Self.tileSize)))
         let rows = max(1, Int(ceil(screenSize.height / Self.tileSize)))
         let totalTiles = cols * rows
@@ -361,7 +364,9 @@ final class PHTiles {
         }
 
         // Synchronisation de l'anneau de 3 tampons (F17) : libéré à la fin du commandBuffer.
+        let tWaitStart = DispatchTime.now().uptimeNanoseconds
         inflightSemaphore.wait()
+        let tWaitEnd = DispatchTime.now().uptimeNanoseconds
         let sem = inflightSemaphore
         commandBuffer.addCompletedHandler { _ in
             sem.signal()
@@ -418,6 +423,10 @@ final class PHTiles {
             }
         }
 
+        let t1 = DispatchTime.now().uptimeNanoseconds
+        let cpuPart1 = tWaitStart >= t0 ? (tWaitStart - t0) : 0
+        let cpuPart2 = t1 >= tWaitEnd ? (t1 - tWaitEnd) : 0
+        lastSortMs = Double(cpuPart1 + cpuPart2) / 1_000_000.0
         lastNonEmptyCount = nonEmpty
         lastTotalTiles = totalTiles
 
@@ -560,6 +569,8 @@ final class PHRenderer {
 
     /// Rendu en tuiles actif par défaut ; AIQUOTAEDGE_PAUSE_TILES=0 force le plein écran.
     var useTiles: Bool
+    /// Durée CPU du tri des tuiles lors du dernier appel encode (ms, 0 en plein écran).
+    private(set) var lastSortMs: Double = 0
 
     private var blobBytes = [SIMD4<Float>](repeating: .zero, count: maxBlobs)
     private var wobBytes = [Float](repeating: 0, count: maxBlobs)
@@ -852,9 +863,11 @@ final class PHRenderer {
                 }
             }
             encodedOil = true
+            lastSortMs = tiles.lastSortMs
         }
 
         if !encodedOil {
+            lastSortMs = 0
             encoder.setRenderPipelineState(fullPipeline)
             encoder.setFragmentBytes(&params, length: MemoryLayout<PHParams>.stride, index: 0)
             if bindOilFragmentArrays(encoder: encoder) {
@@ -1601,6 +1614,449 @@ final class PHRenderer {
         if let data = "pause-huile : koï absent \(provider.rawValue)\n".data(using: .utf8) {
             try? FileHandle.standardError.write(contentsOf: data)
         }
+    }
+}
+
+// MARK: - Suivi de la charge et niveaux du mode dégradé (Phase G, D6)
+
+/// Réglages effectifs d'un niveau du mode dégradé (0 à 4).
+struct PHLoadConfig: Equatable {
+    let level: Int
+    let activeFPS: Int
+    let idleFPS: Int
+    let pixelsPerPoint: CGFloat
+    let maxBlobs: Int
+    let shedCap: Int
+    let spontaneousShedding: Bool
+    let glitchMode: PHGlitchMode
+    let isStill: Bool
+
+    static func forLevel(_ level: Int, stillPixelsPerPoint: CGFloat = 1.0) -> PHLoadConfig {
+        switch level {
+        case ...0:
+            return PHLoadConfig(
+                level: 0,
+                activeFPS: 60,
+                idleFPS: 30,
+                pixelsPerPoint: 1.0,
+                maxBlobs: 64,
+                shedCap: 52,
+                spontaneousShedding: true,
+                glitchMode: .all,
+                isStill: false
+            )
+        case 1:
+            return PHLoadConfig(
+                level: 1,
+                activeFPS: 30,
+                idleFPS: 30,
+                pixelsPerPoint: 1.0,
+                maxBlobs: 48,
+                shedCap: 40,
+                spontaneousShedding: true,
+                glitchMode: .all,
+                isStill: false
+            )
+        case 2:
+            return PHLoadConfig(
+                level: 2,
+                activeFPS: 20,
+                idleFPS: 20,
+                pixelsPerPoint: 0.5,
+                maxBlobs: 48,
+                shedCap: 40,
+                spontaneousShedding: true,
+                glitchMode: .all,
+                isStill: false
+            )
+        case 3:
+            return PHLoadConfig(
+                level: 3,
+                activeFPS: 15,
+                idleFPS: 15,
+                pixelsPerPoint: 0.5,
+                maxBlobs: 32,
+                shedCap: 28,
+                spontaneousShedding: false,
+                glitchMode: .transitionsOnly,
+                isStill: false
+            )
+        default:
+            return PHLoadConfig(
+                level: 4,
+                activeFPS: 0,
+                idleFPS: 0,
+                pixelsPerPoint: stillPixelsPerPoint,
+                maxBlobs: 64,
+                shedCap: 52,
+                spontaneousShedding: false,
+                glitchMode: .none,
+                isStill: true
+            )
+        }
+    }
+}
+
+/// Changement de niveau décidé par PHLoad, avec la raison journalisée.
+struct PHLevelChange: Equatable {
+    let from: Int
+    let to: Int
+    let reason: String
+
+    var logLine: String {
+        "niveau \(from) -> \(to) (\(reason))"
+    }
+}
+
+/// Descriptif machine écrit au début de chaque pause sous AIQUOTAEDGE_PAUSE_LOG=1.
+struct PHMachineInfo: Equatable {
+    let deviceName: String
+    let familyName: String
+    let pixels: Double
+    let startLevel: Int
+
+    var pixelsText: String {
+        String(format: "%.1f M", pixels / 1_000_000.0)
+    }
+
+    var logLine: String {
+        "machine \(deviceName) · famille \(familyName) · pixels \(pixelsText) · départ \(startLevel)"
+    }
+}
+
+/// Mesure la charge GPU, les intervalles entre images et l'état thermique, et pilote les niveaux 0 à 4.
+final class PHLoad {
+    static let gpuEscalationThresholdMs: Double = 2.0
+    static let gpuDeescalationThresholdMs: Double = 0.8
+    static let frameIntervalRatioThreshold: Double = 1.5
+    static let escalationWindowSeconds: Double = 2.0
+    static let deescalationWindowSeconds: Double = 20.0
+    static let maxPixelsForLevel0: Double = 22_000_000.0
+
+    let startLevel: Int
+    let forcedLevel: Int?
+    private(set) var level: Int
+
+    /// Densité conservée si une pause en cours monte au niveau 4 (1.0 pour un départ direct au niveau 4).
+    private var stillPixelsPerPoint: CGFloat
+
+    private let gpuLock = NSLock()
+    private var pendingGPUSamples: [(time: Double, ms: Double)] = []
+
+    private var gpuWindow: [(time: Double, ms: Double)] = []
+    private var intervalWindow: [(time: Double, ratio: Double)] = []
+    private var windowStartTime: Double?
+    private var lastTransitionTime: Double?
+    private var coolSince: Double?
+
+    private var logStartTime: Double
+    private var logFrameCount: Int = 0
+    private var logGPUSumMs: Double = 0
+    private var logGPUCount: Int = 0
+    private var logStepSumMs: Double = 0
+    private var logStepCount: Int = 0
+    private var logSortSumMs: Double = 0
+    private var logSortCount: Int = 0
+
+    var config: PHLoadConfig {
+        PHLoadConfig.forLevel(level, stillPixelsPerPoint: stillPixelsPerPoint)
+    }
+
+    init(startLevel: Int, forcedLevel: Int? = nil, startTime: Double = CACurrentMediaTime()) {
+        let clampedStart = min(max(startLevel, 0), 4)
+        let clampedForced = forcedLevel.map { min(max($0, 0), 4) }
+        let initial = clampedForced ?? clampedStart
+        self.startLevel = clampedStart
+        self.forcedLevel = clampedForced
+        self.level = initial
+        self.stillPixelsPerPoint = initial == 4 ? 1.0 : PHLoadConfig.forLevel(initial).pixelsPerPoint
+        self.logStartTime = startTime
+    }
+
+    /// Niveau de départ selon la famille GPU, les pixels de l'écran et les conditions système (D6, F2).
+    @MainActor
+    static func startLevel(device: MTLDevice, screen: NSScreen) -> Int {
+        let pixels = screenPixelCount(screen)
+        return startLevel(
+            supportsApple9: device.supportsFamily(.apple9),
+            pixels: pixels,
+            reducedMotion: Motion.reduced,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+            thermalState: ProcessInfo.processInfo.thermalState
+        )
+    }
+
+    /// Version pure du calcul de niveau de départ, vérifiable sans écran dans --pause-check.
+    static func startLevel(
+        supportsApple9: Bool,
+        pixels: Double,
+        reducedMotion: Bool,
+        lowPowerMode: Bool,
+        thermalState: ProcessInfo.ThermalState
+    ) -> Int {
+        if reducedMotion || lowPowerMode || thermalState == .serious || thermalState == .critical {
+            return 4
+        }
+        if supportsApple9 && pixels <= maxPixelsForLevel0 {
+            return 0
+        }
+        return 1
+    }
+
+    /// Plus haute famille GPU Apple gérée parmi .apple7 à .apple10 (audit V18).
+    static func highestAppleFamily(device: MTLDevice) -> String {
+        if device.supportsFamily(.apple10) { return "apple10" }
+        if device.supportsFamily(.apple9) { return "apple9" }
+        if device.supportsFamily(.apple8) { return "apple8" }
+        if device.supportsFamily(.apple7) { return "apple7" }
+        return "inconnue"
+    }
+
+    /// Nombre total de pixels physiques de l'écran (points x backingScaleFactor).
+    @MainActor
+    static func screenPixelCount(_ screen: NSScreen) -> Double {
+        let scale = max(screen.backingScaleFactor, 1.0)
+        return Double(screen.frame.width * scale) * Double(screen.frame.height * scale)
+    }
+
+    @MainActor
+    static func machineInfo(device: MTLDevice, screen: NSScreen, startLevel: Int) -> PHMachineInfo {
+        PHMachineInfo(
+            deviceName: device.name,
+            familyName: highestAppleFamily(device: device),
+            pixels: screenPixelCount(screen),
+            startLevel: startLevel
+        )
+    }
+
+    /// Lit AIQUOTAEDGE_PAUSE_LEVEL si présent dans 0..4, sinon nil.
+    static func forcedLevelFromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.environment) -> Int? {
+        guard let raw = env["AIQUOTAEDGE_PAUSE_LEVEL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let value = Int(raw),
+              (0...4).contains(value)
+        else {
+            return nil
+        }
+        return value
+    }
+
+    /// Libellé lisible de l'état thermique pour les journaux.
+    static func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: return "nominal"
+        case .fair: return "modéré"
+        case .serious: return "sérieux"
+        case .critical: return "critique"
+        @unknown default: return "inconnu"
+        }
+    }
+
+    /// Enregistre le temps GPU réel d'un commandBuffer via addCompletedHandler.
+    /// Un échec ou une mesure absente est ignoré sans interrompre la pause.
+    func attachCompletedHandler(to commandBuffer: MTLCommandBuffer) {
+        commandBuffer.addCompletedHandler { [weak self] cb in
+            guard cb.status == .completed else { return }
+            let start = cb.gpuStartTime
+            let end = cb.gpuEndTime
+            guard start > 0, end > start else { return }
+            let ms = (end - start) * 1000.0
+            guard ms.isFinite, ms >= 0, ms < 10_000.0 else { return }
+            self?.recordGPUDurationMs(ms, at: CACurrentMediaTime())
+        }
+    }
+
+    /// Ajoute une mesure de temps GPU en millisecondes (thread-safe).
+    func recordGPUDurationMs(_ ms: Double, at now: Double) {
+        guard ms.isFinite, ms >= 0, ms < 10_000.0, now.isFinite else { return }
+        gpuLock.lock()
+        pendingGPUSamples.append((time: now, ms: ms))
+        gpuLock.unlock()
+    }
+
+    /// Réinitialise les fenêtres glissantes après une pause du rendu (inactivité, veille ou verrouillage).
+    func resetTimingAfterPause(at now: Double) {
+        drainPendingGPUSamples(recordInWindow: false)
+        gpuWindow.removeAll(keepingCapacity: true)
+        intervalWindow.removeAll(keepingCapacity: true)
+        windowStartTime = now
+        coolSince = nil
+    }
+
+    /// Enregistre une image rendue et évalue les règles de montée et de descente.
+    func recordFrame(
+        now: Double,
+        frameInterval: Double?,
+        expectedInterval: Double?,
+        stepMs: Double,
+        sortMs: Double,
+        thermalState: ProcessInfo.ThermalState
+    ) -> PHLevelChange? {
+        if windowStartTime == nil {
+            windowStartTime = now
+        }
+        if lastTransitionTime == nil {
+            lastTransitionTime = now
+        }
+
+        drainPendingGPUSamples(recordInWindow: true)
+
+        logFrameCount += 1
+        if stepMs.isFinite && stepMs >= 0 {
+            logStepSumMs += stepMs
+            logStepCount += 1
+        }
+        if sortMs.isFinite && sortMs >= 0 {
+            logSortSumMs += sortMs
+            logSortCount += 1
+        }
+
+        if let dt = frameInterval, let expected = expectedInterval,
+           dt.isFinite, expected.isFinite, dt > 0, expected > 0 {
+            intervalWindow.append((time: now, ratio: dt / expected))
+        }
+
+        let cutoff = now - Self.escalationWindowSeconds
+        if !gpuWindow.isEmpty {
+            gpuWindow.removeAll { $0.time < cutoff }
+        }
+        if !intervalWindow.isEmpty {
+            intervalWindow.removeAll { $0.time < cutoff }
+        }
+
+        return evaluate(at: now, thermalState: thermalState)
+    }
+
+    /// Consomme les accumulateurs des 5 dernières secondes et formate la ligne de mesure de l'audit.
+    func consumeLogLine(
+        now: Double,
+        blobCount: Int,
+        thermalState: ProcessInfo.ThermalState
+    ) -> String {
+        drainPendingGPUSamples(recordInWindow: true)
+        let elapsed = max(now - logStartTime, 0.001)
+        let gpuText = logGPUCount > 0 ? String(format: "%.2f ms", logGPUSumMs / Double(logGPUCount)) : "n/d"
+        let stepText = logStepCount > 0 ? String(format: "%.2f ms", logStepSumMs / Double(logStepCount)) : "0.00 ms"
+        let sortText = logSortCount > 0 ? String(format: "%.2f ms", logSortSumMs / Double(logSortCount)) : "0.00 ms"
+        let fps = Int((Double(logFrameCount) / elapsed).rounded())
+        let therm = Self.thermalStateName(thermalState)
+
+        logStartTime = now
+        logFrameCount = 0
+        logGPUSumMs = 0
+        logGPUCount = 0
+        logStepSumMs = 0
+        logStepCount = 0
+        logSortSumMs = 0
+        logSortCount = 0
+
+        return "gpu \(gpuText) · pas \(stepText) · tri \(sortText) · gouttes \(blobCount) · i/s \(fps) · niveau \(level) · thermique \(therm)"
+    }
+
+    private func drainPendingGPUSamples(recordInWindow: Bool) {
+        gpuLock.lock()
+        if pendingGPUSamples.isEmpty {
+            gpuLock.unlock()
+            return
+        }
+        let batch = pendingGPUSamples
+        pendingGPUSamples.removeAll(keepingCapacity: true)
+        gpuLock.unlock()
+
+        for sample in batch {
+            logGPUSumMs += sample.ms
+            logGPUCount += 1
+            if recordInWindow {
+                if let start = windowStartTime, sample.time < start {
+                    continue
+                }
+                gpuWindow.append(sample)
+            }
+        }
+    }
+
+    private func evaluate(at now: Double, thermalState: ProcessInfo.ThermalState) -> PHLevelChange? {
+        if forcedLevel != nil || level >= 4 {
+            return nil
+        }
+
+        // Sauts thermiques immédiats selon le tableau de l'audit.
+        if thermalState == .critical && level < 4 {
+            return applyTransition(to: 4, reason: "thermique critique", at: now)
+        }
+        if thermalState == .serious && level < 3 {
+            return applyTransition(to: 3, reason: "thermique sérieux", at: now)
+        }
+
+        let gpuAvg: Double? = gpuWindow.isEmpty
+            ? nil
+            : gpuWindow.reduce(0.0) { $0 + $1.ms } / Double(gpuWindow.count)
+        let ratioAvg: Double? = intervalWindow.isEmpty
+            ? nil
+            : intervalWindow.reduce(0.0) { $0 + $1.ratio } / Double(intervalWindow.count)
+
+        let windowReady = windowStartTime.map { now - $0 >= Self.escalationWindowSeconds - 1e-9 } ?? false
+        let canEscalate = lastTransitionTime.map { now - $0 >= Self.escalationWindowSeconds - 1e-9 } ?? false
+
+        if canEscalate {
+            if windowReady, let avg = gpuAvg, avg > Self.gpuEscalationThresholdMs {
+                return applyTransition(
+                    to: level + 1,
+                    reason: String(format: "gpu %.2f ms", avg),
+                    at: now
+                )
+            }
+            if windowReady, let rAvg = ratioAvg, rAvg > Self.frameIntervalRatioThreshold {
+                return applyTransition(
+                    to: level + 1,
+                    reason: "cadence lente",
+                    at: now
+                )
+            }
+            if thermalState == .fair || thermalState == .serious {
+                let label = thermalState == .serious ? "thermique sérieux" : "thermique modéré"
+                return applyTransition(to: level + 1, reason: label, at: now)
+            }
+        }
+
+        // Descente d'un niveau après 20 s sous 0,8 ms et .nominal, jamais sous le niveau de départ.
+        if level > startLevel {
+            let gpuCool = gpuAvg.map { $0 < Self.gpuDeescalationThresholdMs } ?? false
+            let intervalCool = ratioAvg.map { $0 <= Self.frameIntervalRatioThreshold } ?? true
+            if thermalState == .nominal && gpuCool && intervalCool {
+                if let since = coolSince {
+                    if now - since >= Self.deescalationWindowSeconds - 1e-9 {
+                        return applyTransition(
+                            to: level - 1,
+                            reason: "gpu < 0.8 ms et nominal 20 s",
+                            at: now
+                        )
+                    }
+                } else {
+                    coolSince = now
+                }
+            } else {
+                coolSince = nil
+            }
+        } else {
+            coolSince = nil
+        }
+
+        return nil
+    }
+
+    private func applyTransition(to newLevel: Int, reason: String, at now: Double) -> PHLevelChange {
+        let clamped = min(max(newLevel, startLevel), 4)
+        let old = level
+        if old < 4 {
+            stillPixelsPerPoint = PHLoadConfig.forLevel(old).pixelsPerPoint
+        }
+        level = clamped
+        lastTransitionTime = now
+        windowStartTime = now
+        coolSince = nil
+        gpuWindow.removeAll(keepingCapacity: true)
+        intervalWindow.removeAll(keepingCapacity: true)
+        return PHLevelChange(from: old, to: clamped, reason: reason)
     }
 }
 

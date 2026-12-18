@@ -70,11 +70,11 @@ enum PauseHuile {
         controller.stop(animated: animated, reason: animated ? "clic" : "arrêt")
     }
 
-    static var logEnabled: Bool {
+    nonisolated static var logEnabled: Bool {
         ProcessInfo.processInfo.environment["AIQUOTAEDGE_PAUSE_LOG"] == "1"
     }
 
-    static func log(_ message: String) {
+    nonisolated static func log(_ message: String) {
         guard logEnabled else { return }
         if let data = "pause-huile : \(message)\n".data(using: .utf8) {
             try? FileHandle.standardError.write(contentsOf: data)
@@ -82,7 +82,7 @@ enum PauseHuile {
     }
 
     /// Écrit toujours une erreur sur la sortie d'erreur (indépendamment de AIQUOTAEDGE_PAUSE_LOG).
-    static func logError(_ message: String) {
+    nonisolated static func logError(_ message: String) {
         if let data = "pause-huile : \(message)\n".data(using: .utf8) {
             try? FileHandle.standardError.write(contentsOf: data)
         }
@@ -458,7 +458,7 @@ enum PauseHuileGuard {
         return String(cString: buffer)
     }
 
-    private static func isScreenLocked() -> Bool {
+    static func isScreenLocked() -> Bool {
         guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
             PauseHuile.log("écran verrouillé : CGSessionCopyCurrentDictionary indisponible")
             return false
