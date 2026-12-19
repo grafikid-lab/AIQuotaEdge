@@ -108,6 +108,8 @@ enum Shell {
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in exited.signal() }
         guard (try? p.run()) != nil else { return nil }
         let deadline = DispatchTime.now() + timeout
         let done = DispatchSemaphore(value: 0)
@@ -120,7 +122,8 @@ enum Shell {
             p.terminate()
             return nil
         }
-        p.waitUntilExit()
+        // Pas de waitUntilExit : sur un fil GCD il peut ne jamais rendre la main.
+        if exited.wait(timeout: .now() + 1) == .timedOut { p.terminate(); return nil }
         return p.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
 }

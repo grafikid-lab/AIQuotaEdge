@@ -70,6 +70,9 @@ enum AntigravityProvider {
         }
     }
 
+    /// Lance `exe` et rend sa sortie standard. La sortie va dans un fichier temporaire et la fin
+    /// est signalée par `terminationHandler` : `waitUntilExit` sur un fil GCD peut ne jamais rendre
+    /// la main (vu le 19 déc. 2026 : agy bloqué 12 h, quotas figés). Le délai conclut toujours.
     static func run(_ exe: String, _ args: [String], timeout: TimeInterval, label: String = "agy usage") async throws -> Data {
         try await withCheckedThrowingContinuation { cont in
             let p = Process()
@@ -79,29 +82,36 @@ enum AntigravityProvider {
             env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
             env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
             p.environment = env
-            let out = Pipe()
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("aiquotaedge-\(UUID().uuidString).out")
+            guard FileManager.default.createFile(atPath: url.path, contents: nil),
+                  let out = try? FileHandle(forWritingTo: url) else {
+                cont.resume(throwing: ProviderError.message("\(label) : fichier temporaire impossible."))
+                return
+            }
             p.standardOutput = out
             p.standardError = FileHandle.nullDevice
             p.standardInput = FileHandle.nullDevice
             let lock = NSLock()
             var done = false
             func finish(_ r: Result<Data, Error>) {
-                lock.lock(); defer { lock.unlock() }
-                if done { return }
+                lock.lock()
+                let first = !done
                 done = true
+                lock.unlock()
+                guard first else { return }
+                try? out.close()
+                try? FileManager.default.removeItem(at: url)
                 cont.resume(with: r)
             }
-            do { try p.run() } catch { finish(.failure(error)); return }
-            DispatchQueue.global().async {
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
+            p.terminationHandler = { _ in
+                let data = (try? Data(contentsOf: url)) ?? Data()
                 finish(.success(data))
             }
+            do { try p.run() } catch { finish(.failure(error)); return }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                if p.isRunning {
-                    p.terminate()
-                    finish(.failure(ProviderError.message("\(label) n'a pas répondu en \(Int(timeout)) s.")))
-                }
+                if p.isRunning { p.terminate() }
+                finish(.failure(ProviderError.message("\(label) n'a pas répondu en \(Int(timeout)) s.")))
             }
         }
     }
